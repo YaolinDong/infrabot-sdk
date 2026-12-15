@@ -1,5 +1,7 @@
 # A 1 kHz host command stream
 
+English · [简体中文](realtime.zh-CN.md) · [SDK guides](README.md)
+
 In `RtJoint` you can send one joint target per `servej` call, or use the SDK's native periodic sender. In `RtCartesian` a host producer calls `servep` at the desired cadence. The preferred command period for both is 1 ms. The current MCU supervises a 100 ms gap in a required stream; allow margin for scheduling delays. [Paired streaming example](../examples/cpp/04_rt_joint_stream_1khz.cpp)
 
 ## Native joint sender
@@ -16,7 +18,7 @@ Use a PREEMPT_RT kernel when you need to reduce host wake-up latency. Boot the i
 taskset -c 3 chrt -f 50 ./build/04_rt_joint_stream_1khz 192.168.0.50
 ```
 
-The process and its new threads inherit that scheduling context. In an application with dedicated control, receive and logging workers, set affinity/priority per worker and leave CPU time for the network stack and disk writer. The numbered SDK examples use positional IP arguments and ordinary Linux scheduling tools.
+The process and its new threads inherit that scheduling context. In an application with dedicated control, receive and logging workers, set affinity/priority per worker and leave CPU time for the network stack and disk writer. C++ examples take a positional IP address. Python examples use `--ip`.
 
 ## Check the result
 

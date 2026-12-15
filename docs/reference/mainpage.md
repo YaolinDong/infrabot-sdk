@@ -1,8 +1,8 @@
 # InfraBot SDK
 
 The PC side of the InfraBot controller's UDP protocol, in C++ with Python bindings:
-one `infrabot::Robot` per arm controller. It owns the link, keeps the controller
-alive and holds the arm when the program stops talking.
+one `infrabot::Robot` per arm controller. It manages the connection and heartbeat.
+The active control mode determines how the arm responds to lost communication.
 
 ## Getting started
 
@@ -21,8 +21,9 @@ A program calls these in order. Every step is an entry of \ref infrabot::Robot.
 - \ref examples "Examples": complete C++ programs.
 - \ref infrabot "The infrabot namespace": the types, the enums and the free functions.
 
-The guides are in the repository:
+[SDK guides](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/README.md) ·
 [Using the API](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/api.md) ·
+[Tool management](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/tools.md) ·
 [Real-time loop](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/realtime.md) ·
 [Protocol](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/protocol.md) ·
 [Firmware update](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/firmware-update.md) ·

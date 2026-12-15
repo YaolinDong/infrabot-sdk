@@ -1,6 +1,6 @@
 # InfraBot SDK
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [文档目录](docs/README.zh-CN.md)
 
 面向 Linux 的 C++17 和 Python SDK，支持 InfraBot H7C 七轴机械臂和可选 J8 夹爪。一个 `Robot` 对象负责 UDP 握手、读取遥测和发送运动指令。Qt 控制界面也使用这套接口。
 
@@ -101,7 +101,7 @@ finally:
 | JointImpedance、CartesianImpedance | MCU 本地 1 kHz 阻抗控制 | 进入模式后无需 PC 目标流 |
 | JointAdmittance、CartesianAdmittance | MCU 本地 1 kHz 导纳控制 | 进入模式后无需 PC 目标流 |
 
-**安全。** 使用独立硬件急停，使能前核对运动空间、零位和驱动方向。当前固件在依赖通信的模式下遇到断流会受控停止，通常保持使能并回到 IDLE。本地重力、阻抗和导纳模式可在 PC 断开后继续运行。切断电机动力前支撑好机械臂。1 kHz 循环只调用标为 `[RT]` 的接口。[接口时序与停止语义](docs/api.md) · [实时循环](docs/realtime.md)
+**安全。** 使用独立硬件急停，使能前核对运动空间、零位和驱动方向。当前固件在依赖通信的模式下遇到断流会受控停止，通常保持使能并回到 IDLE。本地重力、阻抗和导纳模式可在 PC 断开后继续运行。切断电机动力前支撑好机械臂。1 kHz 循环只调用标为 `[RT]` 的接口。[接口时序与停止语义](docs/api.zh-CN.md) · [实时循环](docs/realtime.zh-CN.md)
 
 ## 兼容性与文档
 
@@ -122,10 +122,10 @@ print(Robot.forward_tcp([0.0] * 7, p))
 
 已有连接时，用 `Tool(robot).params()` 查询生效版本，`list()` 和 `params(name)` 查询已保存的档案。Qt 界面显示生效 TCP 的三轴和工具质心。
 
-负载辨识、TCP 位置和方向标定只在控制板屏幕上进行。保存后用 `params(name)` 读取档案。固件支持 `CAP_TOOL_CONTROL` 时，可通过 SDK 新增、编辑、改名、删除和切换工具。调用 `update()` 保存后，用 `switch()` 启用新版本。详见[中文操作指南](docs/tools.zh-CN.md)和[示例 19](examples/python/19_tool_library.py)。
+负载辨识、TCP 位置和方向标定只在控制板屏幕上进行。保存后用 `params(name)` 读取档案。固件支持 `CAP_TOOL_CONTROL` 时，可通过 SDK 新增、编辑、改名、删除和切换工具。调用 `update()` 保存后，用 `switch()` 启用新版本。详见[工具管理指南](docs/tools.zh-CN.md)和[示例 19](examples/python/19_tool_library.py)。
 
-**进入 PC 笛卡尔模式前请先核对工具。** 若 TCP 与法兰不重合，固件 v0.3.0 配合旧 SDK 可能产生意外运动。SDK 0.2.2 会拒绝在该版本上进入 PC 笛卡尔模式。配套版本切换成功后请从 `robot.cartesian_hold()` 开始，`Robot.forward(q)` 始终计算裸法兰位姿。[坐标系和版本说明](docs/api.md#tool-frames)
+**进入 PC 笛卡尔模式前请先核对工具。** 若 TCP 与法兰不重合，固件 v0.3.0 配合旧 SDK 可能产生意外运动。SDK 0.2.2 会拒绝在该版本上进入 PC 笛卡尔模式。配套版本切换成功后请从 `robot.cartesian_hold()` 开始，`Robot.forward(q)` 始终计算裸法兰位姿。[坐标系和版本说明](docs/api.zh-CN.md#工具坐标系)
 
-[协议与能力位](docs/protocol.md) · [固件升级](docs/firmware-update.md) · [C++ 示例](examples/cpp) · [Python 示例](examples/python) · [构建与测试](CONTRIBUTING.md)
+[协议与能力位](docs/protocol.zh-CN.md) · [固件升级](docs/firmware-update.zh-CN.md) · [示例说明](docs/examples.zh-CN.md) · [C++ 示例](examples/cpp) · [Python 示例](examples/python) · [构建与测试](CONTRIBUTING.md)
 
 [Apache-2.0](LICENSE) · [第三方声明](THIRD_PARTY.md) · [更新记录](CHANGELOG.md) · [安全问题报告](SECURITY.md)

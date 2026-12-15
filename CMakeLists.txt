@@ -147,6 +147,8 @@ if(INFRABOT_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/include/infrabot/protocol.h")
     endif()
     if(Python3_Interpreter_FOUND)
+        add_test(NAME documentation_guides COMMAND ${Python3_EXECUTABLE} -B
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_guides.py)
         add_test(NAME passive_record_offline COMMAND ${Python3_EXECUTABLE} -B
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_passive_record.py)
         # Needs a package signed by the publisher of firmware/release.pub.

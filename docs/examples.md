@@ -1,5 +1,7 @@
 # Examples
 
+English · [简体中文](examples.zh-CN.md) · [SDK guides](README.md)
+
 Every example exists in C++ (`examples/cpp`, built with `-DINFRABOT_BUILD_EXAMPLES=ON`) and Python (`examples/python`). C++ takes the controller IP as the first argument; Python takes `--ip`. The default IP is `192.168.0.50`. `ctest` runs all of them on a loopback board (`python_examples_loopback`), except the C++ `07`, which needs the fixed log port of a real board.
 
 Read-only examples send no heartbeat and enable nothing. Example 18 uses only the command port. The other examples that call `Robot.connect()` register for telemetry. Running one on the controlling PC can take feedback away from the existing program. Use a separate PC for monitoring or share the existing Robot object.
@@ -7,6 +9,8 @@ Read-only examples send no heartbeat and enable nothing. Example 18 uses only th
 Examples 12 and 13 check the active tool before enabling. They use `cartesian_hold()` for the initial TCP target. With firmware 0.3.0 the tool is unknown, so both examples stop before enabling. See [tool compatibility](api.md#tool-frames).
 
 Before a motion example, clear the workspace, support the arm and have the independent hardware emergency stop at hand. The arm examples finish in enabled IDLE hold. Disable the arm from the touchscreen or with `servo_off` when done.
+
+## Choose an example
 
 | # | Name | What it shows | Drives |
 | --- | --- | --- | --- |
@@ -30,14 +34,14 @@ Before a motion example, clear the workspace, support the arm and have the indep
 | 18 | `tool_info` | Read the active TCP, mass, center of mass and flash status without registering for telemetry | read only |
 | 19 | `tool_library` | List active and saved tools. Add, update, rename, switch or remove one tool | read only by default, writes require `--write` |
 
-Arguments beyond the IP (C++ positional, Python options):
+## Arguments beyond the IP address
 
 | # | C++ | Python |
 | --- | --- | --- |
 | 08 | `[IP [NAME VALUE]]` | `--set NAME VALUE` |
 | 10 | `[IP [SECONDS]]` | `--seconds` |
-| 11 | `[IP [JOINT DELTA]]` | `--joint`, `--delta` |
-| 12 | `[IP [DZ]]` | `--dz`, `--speed` |
+| 11 | `[IP [JOINT DELTA]]` | `--joint`, `--delta`, `--tolerance` |
+| 12 | `[IP [DZ]]` | `--dz`, `--speed`, `--tolerance` |
 | 13 | `[IP [DZ SECONDS]]` | `--dz`, `--seconds` |
 | 14 | `[IP [MODE SECONDS]]` | `--mode`, `--seconds` |
 | 16 | `[IP [POSITION SPEED FORCE]]` | `--position`, `--speed`, `--force` |
@@ -47,6 +51,6 @@ Arguments beyond the IP (C++ positional, Python options):
 
 Example 19 leaves drive power unchanged. Close the LCD editor before [editing or switching tools](api.md#tool-management). Run calibration on the controller screen.
 
-`14` modes: `gravity-free`, `gravity-lock`, `joint-impedance`, `cartesian-impedance` (default), `joint-admittance`, `cartesian-admittance`. The admittance modes start only with every joint at least 0.03 rad inside its limit. J2 and J4 have their lower limit at 0, so in the usual folded pose raise them first, for example with `11` (`--joint 2 --delta 0.1`).
+`14` modes: `gravity-free`, `gravity-lock`, `joint-impedance`, `cartesian-impedance` (default), `joint-admittance`, `cartesian-admittance`. The admittance modes start only with every joint at least 0.03 rad inside its limit. J2 and J4 have a lower limit of 0. Check both margins before starting from a folded pose. Example 11 returns to its starting position.
 
 To run the C++ examples against a loopback board on other ports, set `INFRABOT_EXAMPLE_COMMAND_PORT` and `INFRABOT_EXAMPLE_TELEMETRY_PORT`.

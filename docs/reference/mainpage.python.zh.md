@@ -1,7 +1,7 @@
 # InfraBot SDK
 
 InfraBot SDK 的 Python 绑定：`import infrabot`，每个机械臂控制器对应一个
-`infrabot.Robot`。它底层运行 C++ 库，因此同样管理链路、让控制器保持存活，并在程序停止通信时托住机械臂。
+`infrabot.Robot`。底层 C++ 库负责连接和心跳。所选控制模式决定断开通信后的行为。
 
 ## 从哪开始
 
@@ -20,11 +20,12 @@ InfraBot SDK 的 Python 绑定：`import infrabot`，每个机械臂控制器对
 - \ref examples "示例"：完整的 Python 程序。
 - \ref infrabot "infrabot 包"：类、枚举、函数和常量。
 
-使用说明在仓库中：
-[API 使用](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/api.md) ·
-[实时循环](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/realtime.md) ·
-[协议](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/protocol.md) ·
-[固件升级](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/firmware-update.md) ·
+[文档目录](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/README.zh-CN.md) ·
+[接口使用](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/api.zh-CN.md) ·
+[工具管理](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/tools.zh-CN.md) ·
+[实时循环](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/realtime.zh-CN.md) ·
+[协议](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/protocol.zh-CN.md) ·
+[固件升级](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/firmware-update.zh-CN.md) ·
 [更新记录](https://github.com/YaolinDong/infrabot-sdk/blob/main/CHANGELOG.md)
 
 ## 时序分类

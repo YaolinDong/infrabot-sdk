@@ -1,5 +1,7 @@
 # 用 SDK 管理工具
 
+[English](tools.md) · 简体中文 · [SDK 文档目录](README.zh-CN.md)
+
 负载辨识、TCP 位置和方向标定都在 MCU 屏幕上完成。标定后，在控制板上保存工具档案，再用 SDK 读取、编辑或切换。工具库有 8 个自定义槽和一个只读裸法兰 `Flange`。
 
 ## 读取标定结果
@@ -29,7 +31,7 @@ if tools.exist(active.name):
 
 - `params()` 返回正在使用的版本。按名称调用 `params(name)` 返回工具库中保存的版本。即使槽号相同，两者的修订号也可能不同。改名后，生效版本可以继续使用旧名称。
 - 质量单位为 kg，质心和 TCP 位置单位为 m，均以法兰为参考。朝向为 roll、pitch、yaw，单位为 rad，旋转顺序为 Rz(yaw) Ry(pitch) Rx(roll)。
-- 新建或编辑中的屏幕草稿仅在本机可见。固件支持 `CAP_TOOL` 才能读取可配置的工具档案。SDK 0.2.2 搭配支持 `CAP_TOOL_CONTROL` 的固件还可以修改工具库。
+- 新建或编辑中的屏幕草稿仅在本机可见。固件支持 `CAP_TOOL` 才能读取可配置的工具档案。编辑和切换工具还需要 `CAP_TOOL_CONTROL`。
 
 ## 新增、编辑和切换
 

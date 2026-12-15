@@ -1,6 +1,6 @@
 # InfraBot SDK
 
-English · [简体中文](README.zh-CN.md)
+English · [简体中文](README.zh-CN.md) · [SDK guides](docs/README.md)
 
 Linux C++17 and Python SDK for the InfraBot H7C seven-axis arm and optional J8 gripper. One `Robot` object handles UDP discovery, telemetry and motion commands. The Qt GUI uses the same SDK.
 
@@ -124,7 +124,7 @@ print(Robot.forward_tcp([0.0] * 7, p))
 
 On an existing connection, `Tool(robot).params()` returns the applied revision. `list()` and `params(name)` inspect saved tools. The Qt GUI shows the active TCP axes and center of mass.
 
-Use the controller screen for payload identification and TCP position and orientation calibration. Read the saved result with `Tool(robot).params(name)`. With `CAP_TOOL_CONTROL`, [example 19](examples/python/19_tool_library.py) manages saved profiles and switches tools. [Saving and switching](docs/api.md#tool-management) are separate operations.
+Use the controller screen for payload identification and TCP position and orientation calibration. Read the saved result with `Tool(robot).params(name)`. With `CAP_TOOL_CONTROL`, [example 19](examples/python/19_tool_library.py) manages saved profiles and switches tools. [Saving and switching](docs/tools.md#add-edit-and-switch) are separate operations.
 
 **Check the tool before entering PC Cartesian modes.** On firmware v0.3.0, older SDKs can move the arm unexpectedly if the configured TCP differs from the flange. SDK 0.2.2 refuses PC Cartesian modes on that firmware. With supported firmware, start from `robot.cartesian_hold()` after switching. `Robot.forward(q)` always computes the bare flange. [Frame conventions and compatibility](docs/api.md#tool-frames)
 

@@ -1,5 +1,7 @@
 # API reference
 
+English · [简体中文](README.zh-CN.md) · [SDK guides](../README.md)
+
 The reference is built by [Doxygen](https://www.doxygen.nl) from the source, so it
 always matches the code of a release. Each release has four sites:
 
@@ -47,7 +49,7 @@ xdg-open build/api-doxygen/index.html
 With CMake, the `api_doxygen` target does the same in the build directory:
 
 ```bash
-cmake --build build --target api_doxygen     # writes build/api-doxygen/
+cmake --build build --target api_doxygen
 ```
 
 ## Documenting a change
@@ -61,8 +63,8 @@ cmake --build build --target api_doxygen     # writes build/api-doxygen/
 - For a new Python binding, add its docstring to `python/docs.hpp` and pass it
   as the doc argument in `python/bindings.cpp`. `tests/test_python_docs.py`
   (ctest `python_docs`) fails while any public Python name lacks one.
-- A new program goes in `examples/` and gets a row in the table of
-  `docs/examples.md`.
+- Add each new program to `examples/` and both the [English](../examples.md)
+  and [Chinese](../examples.zh-CN.md) example tables.
 - A new text in the reference needs its Chinese in `zh.json`, keyed by the
   English text. The build writes what it could not translate to
   `build/api-doxygen/missing.txt`.

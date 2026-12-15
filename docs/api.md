@@ -1,5 +1,7 @@
 # Robot API
 
+English · [简体中文](api.zh-CN.md) · [SDK guides](README.md)
+
 Create one `infrabot::Robot` (Python `infrabot.Robot`) per controller. Defaults are `192.168.0.50` and command/telemetry ports 5001/5000. The constructor configures the local object. `connect` performs discovery and starts the receiver and service threads. For a monitoring session call `set_heartbeat(false)` before connecting. The board routes telemetry to the registered receiver. [API reference](https://yaolindong.github.io/infrabot-sdk/) for every function and type ([build it locally](reference/README.md)) · [Public C++ declarations](../include/infrabot/robot.hpp) · [Python signatures](../python/infrabot/infrabot_native.pyi)
 
 ## Timing
@@ -10,7 +12,7 @@ Create one `infrabot::Robot` (Python `infrabot.Robot`) per controller. Defaults 
 | Non-blocking | `info`, `link_stats`, `fault_log`, `hold_command`, `cartesian_hold`, `submit_movej`, `submit_movep`, `motion`, `joint_stream_stats` | Supervisory code. Returning without waiting for motion completion can still involve locks, copying or allocation. |
 | Blocking | `connect`, `disconnect`, `set_motor_profile`, `servo_on`, `switch_mode`, `movej`, `movep`, `wait_motion`, maintenance, tool queries, parameters, log download | Setup, operator actions and teardown. These can wait for a peer, disk I/O or a worker thread. |
 
-Use only `[RT]` calls in a 1 kHz loop. These labels describe API behavior; OS scheduling and UDP delivery still affect timing. C++ reports most errors through a return value and an error string. Check both the result code and error for blocking moves. Python raises `RuntimeError` for SDK errors; a motion's `result` field reports the controller outcome.
+Use only `[RT]` calls in a 1 kHz loop. These labels describe API behavior; OS scheduling and UDP delivery still affect timing. See [real-time streaming](realtime.md). C++ reports most errors through a return value and an error string. Check both the result code and error for blocking moves. Python raises `RuntimeError` for SDK errors; a motion's `result` field reports the controller outcome.
 
 ## Read state
 
@@ -48,7 +50,7 @@ const auto pose = infrabot::Robot::forward_tcp(q, active);
 
 ### Tool management
 
-Use a connected `Robot` with the `CAP_TOOL_CONTROL` bit in addition to `CAP_TOOL`. Close the LCD tool editor. Keep these blocking calls outside the real-time loop. The controller services one operation at a time. [Library example](../examples/python/19_tool_library.py) · [中文指南](tools.zh-CN.md)
+Use a connected `Robot` with the `CAP_TOOL_CONTROL` bit in addition to `CAP_TOOL`. Close the LCD tool editor. Keep these blocking calls outside the real-time loop. The controller services one operation at a time. [Library example](../examples/python/19_tool_library.py) · [Tool management guide](tools.md)
 
 | Python | C++ | Effect |
 | --- | --- | --- |

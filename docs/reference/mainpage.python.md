@@ -1,8 +1,8 @@
 # InfraBot SDK
 
 The Python binding of the InfraBot SDK: `import infrabot`, then one `infrabot.Robot`
-per arm controller. It runs the C++ library underneath, so it owns the link, keeps
-the controller alive and holds the arm when the program stops talking.
+per arm controller. The C++ library manages the connection and heartbeat.
+The active control mode determines how the arm responds to lost communication.
 
 ## Getting started
 
@@ -21,8 +21,9 @@ A program calls these in order. Every step is a method of \ref infrabot.Robot.
 - \ref examples "Examples": complete Python programs.
 - \ref infrabot "The infrabot package": the classes, the enums, the functions and the constants.
 
-The guides are in the repository:
+[SDK guides](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/README.md) ·
 [Using the API](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/api.md) ·
+[Tool management](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/tools.md) ·
 [Real-time loop](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/realtime.md) ·
 [Protocol](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/protocol.md) ·
 [Firmware update](https://github.com/YaolinDong/infrabot-sdk/blob/main/docs/firmware-update.md) ·

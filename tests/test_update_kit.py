@@ -21,7 +21,7 @@ def main():
         tmp=Path(tmp);home=tmp/'home';home.mkdir()
         root=tmp/'infrabot-update'
         expected={'flash-net','flash-swd','tools/update/flash_board.py','tools/update/netboot_swd.py','tools/update/h743_dual_bank.cfg','tools/update/firmware_signing.py','firmware/release.pub',
-                  'bin/infrabot_update','firmware/infrabot_firmware.ifw','README.md','SHA256SUMS','LICENSE','THIRD_PARTY.md','LICENSES/BSD-3-Clause-pybind11.txt',
+                  'bin/infrabot_update','firmware/infrabot_firmware.ifw','README.md','README.zh-CN.md','SHA256SUMS','LICENSE','THIRD_PARTY.md','LICENSES/BSD-3-Clause-pybind11.txt',
                   'LICENSES/GPL-3.0.txt','LICENSES/LGPL-3.0.txt','third_party/infrabot_ik/README.md','third_party/infrabot_ik/LICENSE'}
         with tarfile.open(args.archive) as archive:
             members=archive.getmembers()
@@ -30,7 +30,11 @@ def main():
             for m in members:
                 assert m.isfile();p=tmp/m.name;p.parent.mkdir(parents=True,exist_ok=True)
                 p.write_bytes(archive.extractfile(m).read());p.chmod(m.mode)
-        for line in (root/'SHA256SUMS').read_text().splitlines():
+        assert '](README.zh-CN.md)' in (root/'README.md').read_text(encoding='utf-8')
+        assert '](README.md)' in (root/'README.zh-CN.md').read_text(encoding='utf-8')
+        sums=(root/'SHA256SUMS').read_text().splitlines()
+        assert {line.split('  ',1)[1] for line in sums}==expected-{'SHA256SUMS'}
+        for line in sums:
             digest,path=line.split('  ',1);assert digest==hashlib.sha256((root/path).read_bytes()).hexdigest()
         # No checkout, build system, compiler or hardware utilities in PATH.
         path=tmp/'path';path.mkdir();(path/'python3').symlink_to(sys.executable);(path/'dirname').symlink_to('/usr/bin/dirname')
