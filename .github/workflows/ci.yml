@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Yaolin Dong
 name: SDK checks
-on: [push, pull_request]
+on:
+  # Release tags run these same checks through release.yml before publishing.
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 

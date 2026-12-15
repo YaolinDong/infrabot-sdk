@@ -28,7 +28,7 @@ python3 -B tools/update/package_update.py --package /path/to/application.ifw --p
 python3 -B tests/test_update_kit.py /path/to/generated-kit.tar.gz
 ```
 
-Use the archive path printed by the packager. The test verifies the archive allowlist, checksums, signature rejection and compatibility with the previous filename. Its network probe uses loopback.
+Use the archive path printed by the packager. The test verifies the archive allowlist, offline links between the two READMEs, checksums, signature rejection and compatibility with the previous filename. Its network probe uses loopback.
 
 Use English commit subjects of the form `type(scope): description`. Keep upstream notices with vendored code and record dependency changes in [THIRD_PARTY.md](THIRD_PARTY.md). Send security reports through the [private reporting channel](SECURITY.md).
 
@@ -40,9 +40,11 @@ Set `INFRABOT_PRIVATE_DENYLIST` to a regular file outside the checkout, readable
 
 A release is a tag on a `docs(changelog): release X.Y.Z` commit.
 
-1. Set `project(VERSION)` in `CMakeLists.txt` and `version` in `pyproject.toml` to `X.Y.Z`, date the section of `CHANGELOG.md`, and commit it as `docs(changelog): release X.Y.Z`.
-2. `git tag -a vX.Y.Z -m "infrabot-sdk X.Y.Z"`, then push the commit and the tag.
-3. `Release packages` builds the SDK tarball, the `.deb` for Ubuntu 22.04 and 24.04, the manylinux wheels for Python 3.10 to 3.13 and the source package, writes `SHA256SUMS`, and attaches all of them to the tag's GitHub Release. `gh workflow run "Release packages"` publishes an existing tag again without moving it.
-4. `API reference` publishes `en/X.Y.Z/` and `zh/X.Y.Z/` to GitHub Pages.
+1. Set `project(VERSION)` in `CMakeLists.txt` and `version` in `pyproject.toml` to `X.Y.Z`. Update both READMEs and the guides, date the section of `CHANGELOG.md`, and commit it as `docs(changelog): release X.Y.Z`.
+2. Create the tag with `git tag -a vX.Y.Z -m "infrabot-sdk X.Y.Z"`, then push the commit and the tag. The release workflow checks the actual tag and its commit against both version declarations.
+3. `Release packages` runs the SDK checks and builds the C++ tarball, Ubuntu 22.04 and 24.04 packages, manylinux wheels for Python 3.10 to 3.13 and the source distribution. After the checks pass it publishes the GitHub Release with `SHA256SUMS`. PyPI publishing runs independently after the same checks.
+4. `API reference` archives and deploys `en/X.Y.Z/` and `zh/X.Y.Z/` to GitHub Pages. Check both language links from the [SDK guides](docs/README.md).
 
-The Python package is `infrabot-sdk` on PyPI; the import name stays `infrabot`. PyPI takes the upload through trusted publishing, so add a publisher once on PyPI: project `infrabot-sdk`, owner `YaolinDong`, repository `infrabot-sdk`, workflow `release.yml`, environment `pypi`. Then `gh variable set PYPI_PUBLISH --body true` turns the upload on. It uses `skip-existing`, so publishing a version twice is harmless.
+The PyPI project is `infrabot-sdk` and the import name is `infrabot`. Configure a trusted publisher for `YaolinDong/infrabot-sdk`, workflow `release.yml`, environment `pypi`. Enable uploads with `gh variable set PYPI_PUBLISH --body true`. The verification job compares the hashes of the Python artifacts with PyPI and tests a clean installation. To repeat the check locally, place the original wheels and source distribution in `dist/` and run `python3 tools/verify_pypi.py X.Y.Z dist` on a supported Linux host.
+
+For a failed job, prefer rerunning just that job so it can use the original artifacts. A manual run with `gh workflow run release.yml --ref vX.Y.Z` rebuilds the packages. PyPI skips existing filenames, so a successful retry with every file skipped does not establish upload permission. Never delete a release to retest publishing. PyPI [does not allow filename reuse](https://docs.pypi.org/publishing/troubleshooting/).

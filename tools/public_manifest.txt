@@ -167,3 +167,4 @@ tools/update/h743_dual_bank.cfg
 tools/update/netboot_swd.py
 tools/update/package_update.py
 tools/update/update_firmware.cpp
+tools/verify_pypi.py
