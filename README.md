@@ -6,13 +6,13 @@ Linux C++17 and Python SDK for the InfraBot H7C seven-axis arm and optional J8 g
 
 ## Install
 
-For CPython 3.10–3.13 on Linux x86_64 with glibc 2.34 or newer, install the [PyPI package](https://pypi.org/project/infrabot-sdk/0.2.2/) in a virtual environment.
+For CPython 3.10–3.13 on Linux x86_64 with glibc 2.34 or newer, install the [PyPI package](https://pypi.org/project/infrabot-sdk/0.2.3/) in a virtual environment.
 
 ```bash
-python -m pip install infrabot-sdk==0.2.2
+python -m pip install infrabot-sdk==0.2.3
 ```
 
-Import the package as `infrabot`. See the [Python API](https://yaolindong.github.io/infrabot-sdk/en/0.2.2/python/) and [C++ API](https://yaolindong.github.io/infrabot-sdk/en/0.2.2/cpp/).
+Import the package as `infrabot`. See the [Python API](https://yaolindong.github.io/infrabot-sdk/en/0.2.3/python/) and [C++ API](https://yaolindong.github.io/infrabot-sdk/en/0.2.3/cpp/).
 
 ### Build from source
 
@@ -107,11 +107,11 @@ finally:
 
 Runtime diagnostics and error messages may be in Chinese.
 
-SDK 0.2.2 uses protocol 1.2. The parameter service and diagnostics require firmware 0.2.0 or later. Joint control remains available with compatible protocol 1.x firmware. Select optional features by capability.
+SDK 0.2.3 uses protocol 1.2. The parameter service and diagnostics require firmware 0.2.0 or later. Joint control remains available with compatible protocol 1.x firmware. Select optional features by capability.
 
 ### Tool frames
 
-Use SDK 0.2.2 with [firmware v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1) for a configurable TCP. To inspect the active tool without enabling drives, registering a telemetry receiver or sending heartbeats, run [example 18](examples/python/18_tool_info.py).
+Use SDK 0.2.3 with [firmware v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1) for a configurable TCP. To inspect the active tool without enabling drives, registering a telemetry receiver or sending heartbeats, run [example 18](examples/python/18_tool_info.py).
 
 ```python
 from infrabot import Robot, Tool
@@ -126,7 +126,7 @@ On an existing connection, `Tool(robot).params()` returns the applied revision. 
 
 Use the controller screen for payload identification and TCP position and orientation calibration. Read the saved result with `Tool(robot).params(name)`. With `CAP_TOOL_CONTROL`, [example 19](examples/python/19_tool_library.py) manages saved profiles and switches tools. [Saving and switching](docs/tools.md#add-edit-and-switch) are separate operations.
 
-**Check the tool before entering PC Cartesian modes.** On firmware v0.3.0, older SDKs can move the arm unexpectedly if the configured TCP differs from the flange. SDK 0.2.2 refuses PC Cartesian modes on that firmware. With supported firmware, start from `robot.cartesian_hold()` after switching. `Robot.forward(q)` always computes the bare flange. [Frame conventions and compatibility](docs/api.md#tool-frames)
+**Check the tool before entering PC Cartesian modes.** On firmware v0.3.0, older SDKs can move the arm unexpectedly if the configured TCP differs from the flange. SDK 0.2.3 refuses PC Cartesian modes on that firmware. With supported firmware, start from `robot.cartesian_hold()` after switching. `Robot.forward(q)` always computes the bare flange. [Frame conventions and compatibility](docs/api.md#tool-frames)
 
 [Protocol and capabilities](docs/protocol.md) · [Firmware updates](docs/firmware-update.md) · [Examples](docs/examples.md) · [C++ examples](examples/cpp) · [Python examples](examples/python) · [Build and test](CONTRIBUTING.md)
 

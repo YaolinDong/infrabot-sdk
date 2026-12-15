@@ -13,7 +13,7 @@
 
 ## 发现与兼容性
 
-SDK 0.2.2 实现协议 1.2。主机从命令套接字发送 16 字节的 DMIF 请求，MCU 从遥测端口将 DMIO 回复发回这个套接字。SDK 在启动心跳前核对来源地址和端口、请求序号、长度及 CRC。V2 回复长 218 字节，包含协议主次版本、固件构建字符串、控制板和机械臂型号。`RobotInfo.protocol_version` 表示 DMIO 报文版本，`protocol_major` 和 `protocol_minor` 表示整体协议版本。
+SDK 0.2.3 实现协议 1.2。主机从命令套接字发送 16 字节的 DMIF 请求，MCU 从遥测端口将 DMIO 回复发回这个套接字。SDK 在启动心跳前核对来源地址和端口、请求序号、长度及 CRC。V2 回复长 218 字节，包含协议主次版本、固件构建字符串、控制板和机械臂型号。`RobotInfo.protocol_version` 表示 DMIO 报文版本，`protocol_major` 和 `protocol_minor` 表示整体协议版本。
 
 SDK 先尝试两次 V2 查询，每次等待 25 ms，再给 V1 留出 450 ms。仅支持 V1 的 MCU 会将前两个 V2 请求计为无效包并丢弃，不执行电机命令。收到 154 字节的 V1 回复后，SDK 按协议 1.0 处理，固件字符串显示为 `unknown`。旧 SDK 仍可直接向当前固件请求 V1。
 

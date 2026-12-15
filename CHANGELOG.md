@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3 — 2026-12-16
+
+- Add [English](https://github.com/YaolinDong/infrabot-sdk/blob/v0.2.3/docs/README.md) and [简体中文](https://github.com/YaolinDong/infrabot-sdk/blob/v0.2.3/docs/README.zh-CN.md) guides for the SDK, examples, tools, protocol, real-time streaming, firmware updates and API reference builds. The standalone Linux update kit includes both languages.
+- Fix example 10 in Python and C++. A successful controller self-check and a cleared drive fault are informational events. The monitor no longer prints a fictitious J256 or repeats the joint number.
+- Check the release tag, source revision and CMake and Python versions before packaging. Run SDK checks before publication, then verify PyPI file hashes and install the published wheel in a clean environment.
+- The public C++ and Python APIs and protocol 1.2 are unchanged. Firmware v0.3.1 remains compatible.
+
 ## 0.2.2 — 2026-12-16
 
 - Read the controller's active and saved tool profiles with the C++ and Python Tool API. The standalone query in example 18 leaves the existing telemetry receiver in place.

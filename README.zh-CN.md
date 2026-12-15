@@ -6,13 +6,13 @@
 
 ## 安装
 
-在 Linux x86_64 上使用 CPython 3.10～3.13 且 glibc 版本不低于 2.34 时，可以在虚拟环境里直接安装 [PyPI 软件包](https://pypi.org/project/infrabot-sdk/0.2.2/)。
+在 Linux x86_64 上使用 CPython 3.10～3.13 且 glibc 版本不低于 2.34 时，可以在虚拟环境里直接安装 [PyPI 软件包](https://pypi.org/project/infrabot-sdk/0.2.3/)。
 
 ```bash
-python -m pip install infrabot-sdk==0.2.2
+python -m pip install infrabot-sdk==0.2.3
 ```
 
-在 Python 中使用 `import infrabot` 导入。查看 [Python 接口文档](https://yaolindong.github.io/infrabot-sdk/zh/0.2.2/python/)和 [C++ 接口文档](https://yaolindong.github.io/infrabot-sdk/zh/0.2.2/cpp/)。
+在 Python 中使用 `import infrabot` 导入。查看 [Python 接口文档](https://yaolindong.github.io/infrabot-sdk/zh/0.2.3/python/)和 [C++ 接口文档](https://yaolindong.github.io/infrabot-sdk/zh/0.2.3/cpp/)。
 
 ### 从源码构建
 
@@ -105,11 +105,11 @@ finally:
 
 ## 兼容性与文档
 
-SDK 0.2.2 使用协议 1.2。参数服务和诊断查询需要固件 0.2.0 或更高版本，兼容的协议 1.x 固件仍可使用关节控制。可选功能以能力位为准。
+SDK 0.2.3 使用协议 1.2。参数服务和诊断查询需要固件 0.2.0 或更高版本，兼容的协议 1.x 固件仍可使用关节控制。可选功能以能力位为准。
 
 ### 工具坐标系
 
-使用自定义 TCP 时，配套使用 SDK 0.2.2 和[固件 v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1)。查询当前工具可运行[示例 18](examples/python/18_tool_info.py)，无需使能驱动，不注册遥测接收端，不发送心跳。
+使用自定义 TCP 时，配套使用 SDK 0.2.3 和[固件 v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1)。查询当前工具可运行[示例 18](examples/python/18_tool_info.py)，无需使能驱动，不注册遥测接收端，不发送心跳。
 
 ```python
 from infrabot import Robot, Tool
@@ -124,7 +124,7 @@ print(Robot.forward_tcp([0.0] * 7, p))
 
 负载辨识、TCP 位置和方向标定只在控制板屏幕上进行。保存后用 `params(name)` 读取档案。固件支持 `CAP_TOOL_CONTROL` 时，可通过 SDK 新增、编辑、改名、删除和切换工具。调用 `update()` 保存后，用 `switch()` 启用新版本。详见[工具管理指南](docs/tools.zh-CN.md)和[示例 19](examples/python/19_tool_library.py)。
 
-**进入 PC 笛卡尔模式前请先核对工具。** 若 TCP 与法兰不重合，固件 v0.3.0 配合旧 SDK 可能产生意外运动。SDK 0.2.2 会拒绝在该版本上进入 PC 笛卡尔模式。配套版本切换成功后请从 `robot.cartesian_hold()` 开始，`Robot.forward(q)` 始终计算裸法兰位姿。[坐标系和版本说明](docs/api.zh-CN.md#工具坐标系)
+**进入 PC 笛卡尔模式前请先核对工具。** 若 TCP 与法兰不重合，固件 v0.3.0 配合旧 SDK 可能产生意外运动。SDK 0.2.3 会拒绝在该版本上进入 PC 笛卡尔模式。配套版本切换成功后请从 `robot.cartesian_hold()` 开始，`Robot.forward(q)` 始终计算裸法兰位姿。[坐标系和版本说明](docs/api.zh-CN.md#工具坐标系)
 
 [协议与能力位](docs/protocol.zh-CN.md) · [固件升级](docs/firmware-update.zh-CN.md) · [示例说明](docs/examples.zh-CN.md) · [C++ 示例](examples/cpp) · [Python 示例](examples/python) · [构建与测试](CONTRIBUTING.md)
 

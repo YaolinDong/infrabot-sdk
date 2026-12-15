@@ -68,7 +68,7 @@ After saving a profile on the controller, read `params(name)` to inspect its mas
 
 ### Cartesian compatibility
 
-| Controller | PC Cartesian behavior in SDK 0.2.2 |
+| Controller | PC Cartesian behavior in SDK 0.2.3 |
 | --- | --- |
 | Protocol 1.2 with `INFRABOT_CAP_TOOL` | Query the active TCP and verify its frame key at entry. Refuse unknown data or a changed transform |
 | Stock v0.1.0–v0.1.2 or v0.2.0 reporting the exact version via V2 | Use the known fixed flange locally |
