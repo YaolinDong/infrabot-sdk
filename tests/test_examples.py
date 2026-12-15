@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Yaolin Dong
 """Run the shipped example scripts, and the C++ example programs when their directory is given in
 INFRABOT_EXAMPLE_BIN, on the native loopback boards."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ import time
 
 from _infrabot_test_mcu import FakeMcu, FakeLogBoard
 
-COUNT = 17
+COUNT = 19
 examples = Path(__file__).resolve().parents[1] / "examples/python"
 scripts = sorted(examples.glob("[0-9][0-9]_*.py"))
 assert [p.name[:2] for p in scripts] == [f"{n:02}" for n in range(1, COUNT + 1)]
@@ -22,7 +23,7 @@ if binaries.parts:
     assert [p.name for p in programs] == [p.stem for p in scripts], programs
 
 # Examples that leave every drive as they found it (disabled). 16 enables only the gripper.
-READ_ONLY = ("01", "07", "08", "09", "10", "17")
+READ_ONLY = ("01", "07", "08", "09", "10", "17", "18", "19")
 
 
 def run_example(path, python):
@@ -40,11 +41,15 @@ def run_example(path, python):
     board = FakeMcu()
     board.telemetry_v3 = True
     board.supports_cartesian = True
+    if number in ("12", "13", "18", "19"):
+        board.set_test_tool()
     board.calibrate()
     with tempfile.TemporaryDirectory() as directory:
         extra = {"17": ["--directory", directory]}.get(number, []) if python else \
                 {"17": [directory, "0.5"], "10": ["0.5"]}.get(number, [])
         if python:
+            if number == "18":
+                extra = ["--export", str(Path(directory) / "tool.json")]
             command = [sys.executable, path, "--ip", "127.0.0.2", "--command-port", str(board.command_port),
                        "--telemetry-port", str(board.telemetry_port)] + extra
             env = None
@@ -52,7 +57,35 @@ def run_example(path, python):
             command = [path, "127.0.0.2"] + extra
             env = dict(os.environ, INFRABOT_EXAMPLE_COMMAND_PORT=str(board.command_port),
                        INFRABOT_EXAMPLE_TELEMETRY_PORT=str(board.telemetry_port))
-        subprocess.run(command, check=True, timeout=15, env=env, stdout=subprocess.DEVNULL)
+        result = subprocess.run(command, check=True, timeout=15, env=env, stdout=subprocess.PIPE)
+        if number in ("12", "13", "18", "19"):
+            assert b"Gripper 4310" in result.stdout, (path, result.stdout)
+        if number == "19":
+            assert board.tool_commits == 0
+            args = ["--add", "Test", "--mass-kg", ".6"] if python else ["add", "Test", ".6"]
+            refused = subprocess.run(command + args, timeout=5, env=env, capture_output=True)
+            assert refused.returncode and board.tool_commits == 0
+            subprocess.run(command + ["--write"] + args, check=True, timeout=5, env=env)
+            assert board.tool_commits == 1
+        if number == "18":
+            assert not board.telemetry_registrations
+            if python:
+                profile = json.loads((Path(directory) / "tool.json").read_text())
+                assert profile["name"] == "Gripper 4310" and abs(profile["tcp_m"][2] - .1) < 1.e-6
+        if number in ("12", "13"):
+            # Firmware 0.3.0 cannot report a TCP. Refuse before enabling.
+            old = FakeMcu()
+            old.supports_cartesian = True
+            old.supports_tools = False
+            old.calibrate()
+            ports = ["--command-port", str(old.command_port), "--telemetry-port", str(old.telemetry_port)]
+            cmd = [sys.executable, path, "--ip", "127.0.0.2", *ports] if python else [path, "127.0.0.2"]
+            old_env = dict(os.environ, INFRABOT_EXAMPLE_COMMAND_PORT=str(old.command_port),
+                           INFRABOT_EXAMPLE_TELEMETRY_PORT=str(old.telemetry_port))
+            blocked = subprocess.run(cmd, env=old_env, timeout=8, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert blocked.returncode and b"CAP_TOOL" in blocked.stderr, (path, blocked.stderr)
+            assert old.heartbeat_count == old.enabled_mask == old.motion_count == old.cartesian_count == 0
+            del old
         if number == "17":
             assert list(Path(directory).rglob("*.csv")), "no recording written"
     if number in READ_ONLY:

@@ -17,7 +17,8 @@ int main(int argc, char** argv) {
     const float dz = argc > 2 ? std::stof(argv[2]) : 0.02f;
     return example::connected(argc, argv, true, [&](infrabot::Robot& robot, std::string& error) {
         example::check(robot.switch_mode(infrabot::Mode::NrtCartesian, error), error);
-        const auto start = infrabot::Robot::forward(example::hold(robot));
+        infrabot::Pose start;
+        example::check(robot.cartesian_hold(start, error), error);
         auto target = start;
         target[2] += dz;
         infrabot::CartesianMoveOptions options;
@@ -30,5 +31,5 @@ int main(int argc, char** argv) {
         result = robot.movep(start, options, error);
         check(result, error);
         std::printf("back at the start, error %.1f mm/mrad\n", result.max_error_rad * 1000.0f);
-    });
+    }, /*verify_tcp=*/true);
 }

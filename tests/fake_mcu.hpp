@@ -37,18 +37,15 @@ inline uint64_t now_us() {
 class FakeMcu {
 public:
     FakeMcu() {
-        // Only the telemetry socket shares its port (the SDK binds INADDR_ANY
-        // on it).  Two SO_REUSEADDR sockets bound to port 0 can be given the
-        // same port, which made a CI run talk to itself.
+        // Only the telemetry socket shares its port with the SDK.
         command_fd = open_socket(command_port, false);
         telemetry_fd = open_socket(telemetry_port, true);
-        while (telemetry_port == command_port) {
-            close(telemetry_fd);
-            telemetry_fd = open_socket(telemetry_port, true);
-        }
+        assert(command_port != telemetry_port);
         for (auto &position : positions) position = 150;
         positions[7] = 300;
         for (auto &state : drive_state) state = INFRABOT_DRIVE_DISABLED;
+        tools.active_id = INFRABOT_TOOL_FLANGE;
+        std::strcpy(tools.applied.name, "Flange");
         worker = std::thread([this] { loop(); });
     }
     ~FakeMcu() {
@@ -118,6 +115,27 @@ public:
     // Diagnostic snapshot (DMDR/DMDA): supported by default; replies can be withheld.
     std::atomic<bool> supports_diagnostics{true};
     std::atomic<unsigned> diag_requests{0}, diag_drop_replies{0};
+    std::atomic<bool> supports_tools{true}, legacy_flange{false}, reject_tool_key{false};
+    std::atomic<bool> supports_tool_control{true};
+    std::atomic<unsigned> tool_commits{0}, drop_tool_results{0};
+    std::atomic<bool> corrupt_tool{false}, stale_tool{false}, invalid_tool{false}, wrong_tool_port{false};
+    std::atomic<unsigned> tool_requests{0}, tool_drop_replies{0};
+    std::atomic<unsigned> telemetry_registrations{0};
+    std::atomic<uint32_t> last_tool_key{0};
+    void set_tools(const InfrabotToolReply &snapshot) {
+        std::lock_guard<std::mutex> lock(tool_mutex);
+        tools = snapshot;
+        update_frame();
+    }
+    void set_test_tool(float z = .1f, float yaw = 1.57079633f) {
+        InfrabotToolReply r{};
+        r.active_id = 2;
+        r.applied = {"Gripper 4310", 3, .64f, {.064f, -.0035f, -.0095f}, {0.f, 0.f, z}, {0.f, 0.f, yaw}};
+        r.saved[2] = r.applied;
+        r.saved[5] = {"Probe", 1, .123f, {}, {0.f, .015f, .02f}, {}};
+        r.flags = INFRABOT_TOOL_PENDING;
+        set_tools(r);
+    }
     float param_requested(uint16_t id) {
         std::lock_guard<std::mutex> lock(param_mutex);
         for (const auto &p : params) if (p.id == id) return p.requested;
@@ -144,16 +162,144 @@ public:
     std::atomic<unsigned> owner_reject_replies{0};
 
 private:
+    std::mutex tool_mutex;
+    InfrabotToolReply tools{};
+    void update_frame() {
+        std::array<float, 3> p{}, r{};
+        std::memcpy(p.data(), tools.applied.tcp_m, sizeof(tools.applied.tcp_m));
+        std::memcpy(r.data(), tools.applied.rpy_rad, sizeof(tools.applied.rpy_rad));
+        tools.frame_key = infrabot_tool_frame_key(p.data(), r.data());
+    }
+    // Model the library ticket and retry paths without taking control.
+    uint32_t offer_id = 0, ticket = 0;
+    InfrabotToolResult outcome{};
+    void handle_tool_command(const uint8_t* bytes, const sockaddr_in& peer) {
+        std::lock_guard<std::mutex> lock(tool_mutex);
+        InfrabotToolCommand q{};
+        std::memcpy(&q, bytes, sizeof(q));
+        assert(supports_tool_control && q.version == 1 && q.request_id);
+        assert(q.op >= INFRABOT_TOOL_ADD && q.op <= INFRABOT_TOOL_SWITCH);
+        for (uint8_t byte : q.reserved) assert(!byte);
+        for (uint8_t byte : q.reserved_data) assert(!byte);
+        assert(q.crc32 == infrabot_crc32(&q, sizeof(q) - 4));
+        InfrabotToolResult r{};
+        if (!q.ticket) {
+            if (offer_id != q.request_id) {
+                ++ticket;
+                offer_id = q.request_id;
+                outcome = {};
+            }
+            r.status = INFRABOT_TOOL_PREPARED;
+        } else if (q.ticket != ticket || offer_id != q.request_id) {
+            r.status = INFRABOT_TOOL_EXPIRED;
+        } else if (q.cancel) {
+            outcome.status = r.status = INFRABOT_TOOL_STOPPED;
+        } else if (outcome.request_id) {
+            r = outcome;
+        } else if (q.library_key != infrabot_tool_library_key(&tools)) {
+            r.status = INFRABOT_TOOL_CHANGED;
+        } else if (q.serial == 1) {
+            r.status = INFRABOT_TOOL_RUNNING;
+        } else {
+            ++tool_commits;
+            r.id = q.id;
+            if (q.op == INFRABOT_TOOL_ADD || q.op == INFRABOT_TOOL_UPDATE) {
+                if (q.op == INFRABOT_TOOL_ADD) {
+                    r.id = 0;
+                    while (r.id < 8 && tools.saved[r.id].name[0]) ++r.id;
+                }
+                if (r.id >= 8)
+                    r.status = INFRABOT_TOOL_FULL;
+                else {
+                    r.record = q.record;
+                    if (std::memcmp(&r.record, &tools.saved[r.id], sizeof(r.record)) && !++r.record.revision)
+                        r.record.revision = 1;
+                    tools.saved[r.id] = r.record;
+                }
+            } else if (q.op == INFRABOT_TOOL_SWITCH) {
+                tools.active_id = q.id;
+                tools.applied = q.id == 8 ? InfrabotToolRecord{"Flange", 0, 0, {}, {}, {}} : tools.saved[q.id];
+                update_frame();
+                r.record = tools.applied;
+            } else if (q.op == INFRABOT_TOOL_REMOVE) {
+                assert(q.id < 8 && q.id != tools.active_id);
+                tools.saved[q.id] = {};
+                r.id = tools.active_id;
+                r.record = tools.applied;
+            }
+            tools.flags = r.flags = enabled ? INFRABOT_TOOL_PENDING : 0;
+            outcome = r;
+            outcome.request_id = q.request_id;
+            if (drop_tool_results) {
+                --drop_tool_results;
+                return;
+            }
+        }
+        r.magic = INFRABOT_MAGIC_TOOL_RESULT;
+        r.version = 1;
+        r.op = q.op;
+        r.request_id = q.request_id;
+        r.ticket = ticket;
+        r.serial = q.serial;
+        r.crc32 = infrabot_crc32(&r, sizeof(r) - 4);
+        const auto sent =
+            sendto(command_fd, &r, sizeof(r), 0, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer));
+        assert(sent == static_cast<ssize_t>(sizeof(r)));
+        (void)sent;
+    }
+    void handle_tools(const uint8_t *bytes, const sockaddr_in &peer) {
+        InfrabotToolRequest q;
+        std::memcpy(&q, bytes, sizeof(q));
+        assert(q.version == INFRABOT_TOOL_V1 && !q.reserved && q.crc32 == infrabot_crc32(&q, sizeof(q)-4));
+        ++tool_requests;
+        if (!supports_tools) return;
+        if (tool_drop_replies) { --tool_drop_replies; return; }
+        InfrabotToolReply r;
+        {
+            std::lock_guard<std::mutex> lock(tool_mutex);
+            r = tools;
+        }
+        r.magic = INFRABOT_MAGIC_TOOL_REPLY;
+        r.version = INFRABOT_TOOL_V1;
+        r.request_id = stale_tool ? q.request_id-1 : q.request_id;
+        if (invalid_tool) r.applied.tcp_m[0] = NAN;
+        r.crc32 = infrabot_crc32(&r, sizeof(r)-4);
+        if (corrupt_tool) r.crc32 ^= 1;
+        const auto sent = sendto(wrong_tool_port ? telemetry_fd : command_fd, &r, sizeof(r), 0,
+                                 reinterpret_cast<const sockaddr *>(&peer), sizeof(peer));
+        assert(sent == static_cast<ssize_t>(sizeof(r)));
+        (void)sent;
+    }
+    bool tool_matches(const InfrabotMaintenance &q) {
+        if (!supports_tools || (q.mode != INFRABOT_CONTROL_RT_CARTESIAN &&
+                               q.mode != INFRABOT_CONTROL_NRT_CARTESIAN)) return true;
+        std::lock_guard<std::mutex> lock(tool_mutex);
+        last_tool_key = q.register_value;
+        return !reject_tool_key && q.register_id == INFRABOT_TOOL_GUARD && q.register_value == tools.frame_key;
+    }
     static int open_socket(int &port, bool shared) {
         int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
         assert(fd >= 0);
-        int reuse = 1;
-        if (shared) assert(setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0);
         sockaddr_in address{};
         address.sin_family = AF_INET;
+        socklen_t length = sizeof(address);
+        int reservation = -1;
+        if (shared) {
+            // The SDK needs INADDR_ANY even though the fake board binds
+            // 127.0.0.2. Reserve on ANY without reuse first. Otherwise a
+            // different loopback test (or another local interface) can have
+            // the same port. Only share it after the kernel has picked it.
+            reservation = socket(AF_INET, SOCK_DGRAM, 0);
+            assert(reservation >= 0);
+            assert(bind(reservation, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0);
+            assert(getsockname(reservation, reinterpret_cast<sockaddr *>(&address), &length) == 0);
+            int reuse = 1;
+            for (int s : {reservation, fd})
+                assert(setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0);
+        }
         assert(inet_pton(AF_INET, "127.0.0.2", &address.sin_addr) == 1);
         assert(bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0);
-        socklen_t length = sizeof(address);
+        if (reservation >= 0) close(reservation);
         assert(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length) == 0);
         port = ntohs(address.sin_port);
         return fd;
@@ -265,7 +411,11 @@ private:
     void command(const uint8_t *bytes, size_t size, const sockaddr_in &peer) {
         uint32_t magic = 0;
         std::memcpy(&magic, bytes, sizeof(magic));
-        if (size == sizeof(InfrabotParamRequest) && magic == INFRABOT_MAGIC_PARAM_REQUEST) {
+        if (size==sizeof(InfrabotToolCommand) && magic==INFRABOT_MAGIC_TOOL_COMMAND) {
+            handle_tool_command(bytes,peer);
+        } else if (size == sizeof(InfrabotToolRequest) && magic == INFRABOT_MAGIC_TOOL_REQUEST) {
+            handle_tools(bytes, peer);
+        } else if (size == sizeof(InfrabotParamRequest) && magic == INFRABOT_MAGIC_PARAM_REQUEST) {
             handle_param(bytes, peer);
         } else if (size == sizeof(InfrabotDiagRequest) && magic == INFRABOT_MAGIC_DIAG_REQUEST) {
             handle_diag(bytes, peer);
@@ -293,14 +443,17 @@ private:
                              (controlled_stop && resume_supported ? INFRABOT_CAP_RESUME : 0U) |
                              (supports_gravity ? INFRABOT_CAP_LOCAL_GRAVITY : 0U) | (supports_admittance?INFRABOT_CAP_ADMITTANCE:0U) |
                              (supports_parameters ? INFRABOT_CAP_PARAMETERS : 0U) |
-                             (supports_diagnostics ? INFRABOT_CAP_DIAGNOSTICS : 0U);
+                             (supports_diagnostics ? INFRABOT_CAP_DIAGNOSTICS : 0U) |
+                             (supports_tools && q.version == INFRABOT_INFO_V2 ?
+                               INFRABOT_CAP_TOOL | (supports_tool_control ? INFRABOT_CAP_TOOL_CONTROL : 0U) : 0U);
             r.crc32 = infrabot_crc32(&r, sizeof(r) - 4);
             size_t length = sizeof(r);
             if (q.version == INFRABOT_INFO_V2) {
                 length = sizeof(packet);
                 packet.protocol_major = protocol_major;
                 packet.protocol_minor = protocol_minor;
-                std::strcpy(packet.firmware_version, "fixture-123");
+                std::strcpy(packet.firmware_version, supports_tools ? "fixture-123" :
+                            legacy_flange ? "v0.2.0" : "v0.3.0");
                 std::strcpy(packet.board, "test-h743");
                 std::strcpy(packet.arm_model, "H7C bare v1");
                 packet.crc32 = infrabot_crc32(&packet, offsetof(InfrabotInfoReplyV2, crc32));
@@ -364,6 +517,7 @@ private:
             } else if (q.command == INFRABOT_CMD_SET_CONTROL_MODE) {
                 ++mode_requests;
                 if (owner_reject_replies > 0) { --owner_reject_replies; status = INFRABOT_REPLY_DISABLE_FIRST; }
+                else if (!tool_matches(q)) status = INFRABOT_REPLY_TOOL_MISMATCH;
                 else if(q.mode>INFRABOT_CONTROL_CARTESIAN_ADMITTANCE || (q.mode>=INFRABOT_CONTROL_JOINT_ADMITTANCE && !supports_admittance))
                     status=INFRABOT_REPLY_UNSUPPORTED;
                 else if (!supports_cartesian && (q.mode == INFRABOT_CONTROL_RT_CARTESIAN || q.mode == INFRABOT_CONTROL_NRT_CARTESIAN))
@@ -558,7 +712,7 @@ private:
                     // Reject anything not sourced from the loopback test client.
                     assert((ntohl(peer.sin_addr.s_addr) >> 24) == 127);
                     if (i == 0) command(buffer, static_cast<size_t>(size), peer);
-                    else telemetry_peer = peer;
+                    else { telemetry_peer = peer; ++telemetry_registrations; }
                 }
             }
             const auto now = now_us();

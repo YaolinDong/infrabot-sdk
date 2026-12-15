@@ -82,7 +82,7 @@ const char *reply_status_text(uint8_t status) {
     static const char *const texts[] = {"已确认", "已提交 CAN（未确认物理执行）",
         "CAN 失败/等待电机超时", "参数错误", "忙/重复请求/非控制者", "请先全部失能",
         "模式不匹配或回读不符", "未使能/反馈过期/电机故障", "只读、保护寄存器或数值越界",
-        "固件不支持"};
+        "固件不支持", "工具 TCP 不匹配或已更改，重新读取当前工具再切换模式"};
     return status < sizeof(texts) / sizeof(texts[0]) ? texts[status] : "未知状态";
 }
 

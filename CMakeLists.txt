@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Yaolin Dong
 cmake_minimum_required(VERSION 3.16)
-project(infrabot_sdk VERSION 0.2.1 LANGUAGES C CXX)
+project(infrabot_sdk VERSION 0.2.2 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -50,7 +50,7 @@ target_compile_options(infrabot_ik_native PRIVATE -O2)
 # The SDK: the one implementation of the UDP protocol (include/infrabot/
 # protocol.h, shared with the MCU firmware), used by the GUI and the tools.
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-add_library(infrabot_sdk STATIC src/firmware_update.cpp src/robot.cpp src/recorder.cpp src/serial_log.cpp src/run_log.cpp src/diagnostics.cpp)
+add_library(infrabot_sdk STATIC src/firmware_update.cpp src/robot.cpp src/tool.cpp src/recorder.cpp src/serial_log.cpp src/run_log.cpp src/diagnostics.cpp)
 # Same public trust anchor for native callers that do not pass a public key file.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/firmware/release.pub")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/firmware/release.pub" release_public LIMIT_COUNT 1)
@@ -103,6 +103,20 @@ if(INFRABOT_BUILD_PYTHON)
         set_tests_properties(robot_python_loopback python_examples_loopback python_docs PROPERTIES
             ENVIRONMENT "PYTHONPATH=${python_root}:$<TARGET_FILE_DIR:_infrabot_test_mcu>" TIMEOUT 30)
         set_tests_properties(python_examples_loopback PROPERTIES TIMEOUT 240)
+        if(INFRABOT_FIRMWARE_DIR)
+            add_test(NAME tool_frames_firmware COMMAND ${Python3_EXECUTABLE} -B
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tool_frames.py
+                     "${INFRABOT_FIRMWARE_DIR}" "${CMAKE_C_COMPILER}")
+            set_tests_properties(tool_frames_firmware PROPERTIES TIMEOUT 45
+                ENVIRONMENT "PYTHONPATH=${python_root}:$<TARGET_FILE_DIR:_infrabot_test_mcu>")
+            if(EXISTS "${INFRABOT_FIRMWARE_DIR}/tests/tool_fixture.h")
+                add_test(NAME tool_service_firmware COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tool_firmware.py
+                         "${INFRABOT_FIRMWARE_DIR}" "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}")
+                set_tests_properties(tool_service_firmware PROPERTIES TIMEOUT 60
+                    ENVIRONMENT "PYTHONPATH=${python_root}")
+            endif()
+        endif()
     endif()
 endif()
 
@@ -254,7 +268,8 @@ if(INFRABOT_BUILD_EXAMPLES)
     foreach(example 01_connect_info 02_enable_hold 03_movej 04_rt_joint_stream_1khz
                     05_gravity_compensation 06_joint_impedance 07_download_mcu_log 08_parameters
                     09_diagnostics 10_monitor 11_movej_offset 12_movep_offset
-                    13_rt_cartesian_stream 14_compliance_modes 15_stop_resume 16_gripper 17_record)
+                    13_rt_cartesian_stream 14_compliance_modes 15_stop_resume 16_gripper 17_record 18_tool_info
+                    19_tool_library)
         add_executable(${example} examples/cpp/${example}.cpp)
         target_link_libraries(${example} PRIVATE infrabot_sdk)
     endforeach()

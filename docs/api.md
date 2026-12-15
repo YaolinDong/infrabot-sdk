@@ -7,8 +7,8 @@ Create one `infrabot::Robot` (Python `infrabot.Robot`) per controller. Defaults 
 | Class | Typical calls | Where to use it |
 | --- | --- | --- |
 | RT | `state`, `servej`, `servep`, low-level `send_command` / `send_joint_stream` / `send_cartesian_stream` | The periodic target loop. Successful calls use a snapshot, publish a target or send a datagram without waiting for a firmware reply. |
-| Non-blocking | `info`, `link_stats`, `fault_log`, `hold_command`, `submit_movej`, `submit_movep`, `motion`, `joint_stream_stats` | Supervisory code. Returning without waiting for motion completion can still involve locks, copying or allocation. |
-| Blocking | `connect`, `disconnect`, `set_motor_profile`, `servo_on`, `switch_mode`, `movej`, `movep`, `wait_motion`, maintenance, parameters, log download | Setup, operator actions and teardown. These can wait for a peer, disk I/O or a worker thread. |
+| Non-blocking | `info`, `link_stats`, `fault_log`, `hold_command`, `cartesian_hold`, `submit_movej`, `submit_movep`, `motion`, `joint_stream_stats` | Supervisory code. Returning without waiting for motion completion can still involve locks, copying or allocation. |
+| Blocking | `connect`, `disconnect`, `set_motor_profile`, `servo_on`, `switch_mode`, `movej`, `movep`, `wait_motion`, maintenance, tool queries, parameters, log download | Setup, operator actions and teardown. These can wait for a peer, disk I/O or a worker thread. |
 
 Use only `[RT]` calls in a 1 kHz loop. These labels describe API behavior; OS scheduling and UDP delivery still affect timing. C++ reports most errors through a return value and an error string. Check both the result code and error for blocking moves. Python raises `RuntimeError` for SDK errors; a motion's `result` field reports the controller outcome.
 
@@ -20,11 +20,65 @@ Use only `[RT]` calls in a 1 kHz loop. These labels describe API behavior; OS sc
 - The joint arrays contain J1–J7 followed by J8. Arm command arrays have seven elements. Positions are radians, velocities rad/s and torque N·m. A tool pose is base-frame XYZ in metres followed by a row-major 3×3 rotation matrix.
 - `link_stats()` reports host loss/intervals and, when available, controller link and timing counters. `fault_log()` retains recent drive, stop and self-check events. [Protocol fields](protocol.md)
 
+## Tool frames
+
+Use the controller screen for payload identification and TCP calibration. The SDK reads or edits tool profiles in SI units. Tool positions and the center of mass are relative to `Link_flange`. RPY is in radians, with rotation Rz(yaw) Ry(pitch) Rx(roll). The SDK represents poses as XYZ in metres followed by the nine entries of a row-major rotation matrix.
+
+| Call | Frame or source |
+| --- | --- |
+| `Tool.read_active(ip)` | One independent command-port query. No telemetry registration, heartbeat or mode change |
+| `Tool(robot).name()`, `params()` | The applied tool on an existing connection |
+| `list()`, `exist(name)`, `params(name)` | Flange and saved profiles in slot order. Only the LCD sees drafts |
+| `Robot.forward(q)` | Base to bare flange |
+| `Robot.forward_tcp(q, p)` | Base to TCP for the supplied snapshot |
+| `p.to_tcp(flange)`, `p.to_flange(tcp)` | Compose the tool transform or remove it before flange IK |
+| `robot.cartesian_hold()` | Initial base-to-TCP target for the current RT or NRT Cartesian session |
+
+Tool queries block. Use them outside the real-time loop. One reply carries the applied revision and the saved library. They may differ even when their IDs match. `flash_pending` and `flash_failed` refer to the library. Re-read after changing tools or reconnecting. Cartesian mode entry always obtains its own snapshot.
+
+```cpp
+// With a connected infrabot::Robot named robot.
+infrabot::Tool tools(robot);
+infrabot::ToolParams active;
+std::string error;
+if (!tools.params(active, error)) throw std::runtime_error(error);
+const std::array<float, 7> q{};  // Evaluate the zero pose offline.
+const auto pose = infrabot::Robot::forward_tcp(q, active);
+```
+
+### Tool management
+
+Use a connected `Robot` with the `CAP_TOOL_CONTROL` bit in addition to `CAP_TOOL`. Close the LCD tool editor. Keep these blocking calls outside the real-time loop. The controller services one operation at a time. [Library example](../examples/python/19_tool_library.py) · [中文指南](tools.zh-CN.md)
+
+| Python | C++ | Effect |
+| --- | --- | --- |
+| `add(name, p)` | `add(name, p, saved, error)` | Store in a free slot |
+| `update(name, p)` | `update(name, p, saved, error)` | Replace the complete geometry, preserving the name |
+| `rename(old, new)` | `rename(old, new, saved, error)` | Keep all geometry |
+| `switch(name)` | `switch_tool(name, applied, error)` | Apply the saved revision or the bare `Flange` |
+| `remove(name)` | `remove(name, applied, error)` | Delete an inactive tool and report the applied tool |
+
+Names use 1–13 ASCII letters, digits, spaces, underscores or hyphens with no leading or trailing spaces. `Flange` is reserved. Use `ToolParams()` for a new tool. For edits, read the saved revision by name first. Assign whole vectors in Python. A stale source revision is refused. The controller also checks for changes between the snapshot and execution.
+
+Writes and switching require disabled drives or a stationary IDLE hold. Review the returned record. RAM changes can precede flash writes. Check `tool.params().flash_pending` and `flash_failed` after **all** drives are disabled. On a communication error, re-read the library before retrying. Re-enter motion modes only after checking the applied name and revision. Refresh any ROS 2 tool snapshot after a change.
+
+After saving a profile on the controller, read `params(name)` to inspect its mass, center of mass and TCP transform. Compare the ID and revision with `params()` to determine whether that saved profile is active.
+
+### Cartesian compatibility
+
+| Controller | PC Cartesian behavior in SDK 0.2.2 |
+| --- | --- |
+| Protocol 1.2 with `INFRABOT_CAP_TOOL` | Query the active TCP and verify its frame key at entry. Refuse unknown data or a changed transform |
+| Stock v0.1.0–v0.1.2 or v0.2.0 reporting the exact version via V2 | Use the known fixed flange locally |
+| v0.3.0, V1-only discovery, or an unrecognized build without the capability | Refuse Cartesian entry. The active TCP cannot be established |
+
+Use `switch_mode()` for PC Cartesian transitions. Direct maintenance calls cannot establish a Cartesian session. An old client on firmware with the frame check can enter only when the TCP coincides with the flange. [Wire fields](protocol.md#tool-snapshot)
+
 ## Drive lifecycle
 
 1. Wait for fresh drive telemetry after the info handshake. The enabling examples wait up to 500 ms for a sample at most 100 ms old and exit on timeout. With drives disabled in IDLE, select the motor profile and check the self-check result. Zero calibration is a separate deliberate operation.
 2. Enable `MotorGroup::Arm` for J1–J7; the gripper group is independent. Enter the required control mode from IDLE with fresh feedback and a stationary arm.
-3. Seed RT targets from `hold_command()`. The held command can differ from the measured position under load. In NRT, submit a goal or use a blocking move; the SDK maintains the session and reports completion. Return through IDLE before changing active control families.
+3. Seed RT joint targets from `hold_command()` and RT Cartesian targets from `cartesian_hold()`. The held command can differ from the measured position under load. In NRT, submit a goal or use a blocking move. The SDK maintains the session and reports completion. Return through IDLE before changing active control families.
 4. On firmware with controlled-stop support, `stop()` brakes to enabled hold. `servo_off()` removes drive torque; support the load first. `cancel_motion()` cancels an NRT move, while the older `cancel()` API requests immediate group disable. `resume()` requires firmware support and re-enters the interrupted mode from hold.
 
 For host-controlled RT/NRT motion, a lost required stream triggers the MCU's stop supervisor. For a local compliance mode, issue STOP while connected before ending the session. Use an independent hardware emergency stop for drive-power isolation. [Joint, Cartesian and compliance examples](../examples/cpp)

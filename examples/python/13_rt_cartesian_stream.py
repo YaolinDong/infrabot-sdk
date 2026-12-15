@@ -17,9 +17,9 @@ def extra(parser):
 
 if __name__ == "__main__":
     args = arguments(extra=extra)
-    with connected(args, enable_arm=True) as robot:
+    with connected(args, enable_arm=True, verify_tcp=True) as robot:
         robot.switch_mode(infrabot.Mode.RtCartesian)
-        start = infrabot.Robot.forward(robot.hold_command()[:7])
+        start = robot.cartesian_hold()
         command = infrabot.CartesianCommand()
         command.limits.linear_velocity = 0.05
         command.limits.angular_velocity = 0.3

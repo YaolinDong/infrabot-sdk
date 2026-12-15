@@ -45,6 +45,8 @@ CONSTANTS = {
     "CAP_ADMITTANCE": "Capability bit: joint and Cartesian admittance.",
     "CAP_PARAMETERS": "Capability bit: the parameter service of list_parameters() and set_parameter().",
     "CAP_DIAGNOSTICS": "Capability bit: the diagnostic snapshot of diagnostics().",
+    "CAP_TOOL": "Capability bit for the tool library and Cartesian frame check.",
+    "CAP_TOOL_CONTROL": "Capability bit for editing and activating tool profiles.",
     "MOTOR_FEEDBACK_STALE": "Motor flag bit: the drive's feedback is stale.",
     "PARAM_GROUP_GRAVITY": "Parameter group of gravity compensation.",
     "PARAM_GROUP_IMPEDANCE": "Parameter group of the impedance modes.",

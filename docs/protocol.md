@@ -5,13 +5,13 @@ The firmware repository owns `protocol/infrabot/protocol.h`. The [SDK copy](../i
 | UDP port | Purpose |
 | --- | --- |
 | 5000 | Telemetry registration, DMTL telemetry, maintenance/info replies and clock synchronization |
-| 5001 | DMIF info requests, DMCP commands, DMOV/DMOS motion sessions DMPR/DMPA parameter requests and DMDR/DMDA diagnostic snapshots |
+| 5001 | DMIF info requests, DMCP commands, DMOV/DMOS motion sessions, DMPR/DMPA parameters, DMDR/DMDA diagnostics, DMTQ/DMTP tool queries and DMTC/DMTA tool control |
 | 5002 | Firmware update service |
 | 5003 | On-board run log download |
 
 ## Discovery and compatibility
 
-SDK 0.2.0 implements protocol 1.1, which adds the parameter service and the diagnostic snapshot to 1.0. A 16-byte DMIF query is sent from the host command socket. The MCU sends DMIO from its telemetry port back to that socket. The SDK validates source endpoint, request sequence, length and CRC before starting the heartbeat. V2 (218 bytes) reports the protocol major/minor, firmware build string, board and arm model. `RobotInfo.protocol_version` identifies the DMIO envelope; `protocol_major` and `protocol_minor` identify the overall protocol.
+SDK 0.2.2 implements protocol 1.2. A 16-byte DMIF query is sent from the host command socket. The MCU sends DMIO from its telemetry port back to that socket. The SDK validates source endpoint, request sequence, length and CRC before starting the heartbeat. V2 (218 bytes) reports the protocol major/minor, firmware build string, board and arm model. `RobotInfo.protocol_version` identifies the DMIO envelope. `protocol_major` and `protocol_minor` identify the overall protocol.
 
 The SDK first queries V2 twice with a 25 ms wait per attempt, then allows 450 ms for V1. A V1-only MCU counts those two unsupported V2 requests as invalid packets and drops them; neither executes a motor command. Its 154-byte V1 reply is interpreted as protocol 1.0 and its firmware string as `unknown`. An old SDK can continue to request V1 directly from current firmware.
 
@@ -35,6 +35,29 @@ A different major or a handshake timeout fails `connect`; C++ returns `false` wi
 | `0x2000` | `RUN_LOG` | SDRAM text and telemetry log download |
 | `0x4000` | `PARAMETERS` | Parameter service (DMPR/DMPA), protocol 1.1 |
 | `0x8000` | `DIAGNOSTICS` | Diagnostic snapshot (DMDR/DMDA) |
+| `0x10000` | `TOOL` | Applied TCP and saved profiles (DMTQ/DMTP), Cartesian mode entry check |
+| `0x20000` | `TOOL_CONTROL` | Library edits and profile activation (DMTC/DMTA), requires `TOOL` |
+
+## Tool snapshot
+
+The controller answers DMTQ (16 bytes) on UDP 5001 with DMTP (524 bytes). This read-only request does not claim control. The V1 info reply is unchanged. Only the V2 handshake advertises this capability.
+
+- DMTQ carries magic, version 1, zero reserved field, request ID and CRC.
+- DMTP carries magic, version 1, active ID, flags, echoed ID, frame key, the applied record and eight saved records, then the CRC. The applied revision can differ from the saved revision at the same ID. Slots 0–7 hold user tools. ID 8 denotes Flange. Empty records are zero. Flag bits 0 and 1 indicate pending and failed flash writes for the library.
+- Each 56-byte record contains the NUL-terminated name (14 bytes), a 16-bit revision and ten float32 values. The order is mass, CoM XYZ, TCP XYZ and roll, pitch, yaw. The vectors are relative to the flange. Units are kg, m and rad.
+
+For PC Cartesian entry, DMCP v4 SET_CONTROL_MODE carries `register_id=0x54` and the returned frame key in `register_value`. Identity has key zero. Other keys are the CRC-32 of TCP XYZ and RPY (24 bytes), with zero remapped to one. A changed frame returns DMAR status 10 before the mode changes. The key detects inconsistent transforms and provides no authentication. Old clients sending zero in both fields can enter only with an identity TCP on supporting firmware. Use `switch_mode()` for these transitions.
+
+## Tool operations
+
+DMTC (424 bytes) and DMTA (168 bytes) use UDP 5001 and preserve the original record offsets. See [the shared header](../include/infrabot/protocol.h). The four operations are add (1), update including rename (2), remove (3) and switch (4). Operations 5–7 are retired. The controller rejects unsupported operations and nonzero reserved request fields before issuing a ticket.
+
+1. Read the active and saved records via DMTQ. The library key is the CRC-32 of all nine wire records in order, XOR the active ID. A concurrent change invalidates the request.
+2. Prepare an edit with a fresh request ID, zero ticket and zero serial. A valid reply includes a short-lived ticket bound to the command body and source endpoint.
+3. Echo the ticket with serial 1. Retries keep the same serial. A running reply permits one increment. A queued edit expires after 500 ms. The controller gives priority to local edits, STOP and DISABLE.
+4. The terminal reply carries the saved record after add/update or the applied record after switch/remove. A timed-out write may already have reached RAM. Read back before retrying. The pending and failed flags describe the library as a whole.
+
+Tickets, CRCs and endpoint checks detect inconsistencies. Use an isolated control network.
 
 ## Parameter service
 
@@ -56,3 +79,5 @@ A DMDR (16 bytes) carries a request id; the board answers the sender with a DMDA
 ## Verify a checkout
 
 Set `INFRABOT_FIRMWARE_DIR` to the firmware root when configuring the SDK tests. `ctest --test-dir build-tests -R '^shared_protocol$' --output-on-failure` compares the headers byte for byte. If you omit the firmware checkout, CTest reports a skip. Apply coordinated updates with `tools/sync_protocol.sh /path/to/infrabot-firmware`.
+
+For a coordinated change, push the firmware branch first and use the same branch name in the SDK repository. The shared protocol check resolves that firmware branch to a commit for same-repository pull requests and non-default branch pushes. Other runs and branches without a match use firmware `main`. Merge the firmware change before merging its SDK counterpart.

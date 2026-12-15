@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 — Unreleased
+
+- Read the controller's active and saved tool profiles with the C++ and Python Tool API. The standalone query in example 18 leaves the existing telemetry receiver in place.
+- Example 19 manages saved tools and switches active revisions using CAP_TOOL_CONTROL. Payload identification and TCP calibration are performed on the controller screen.
+- Seed NRT Cartesian holds and the Qt RT stream from the held joint command and verified TCP. The controller checks the frame again at mode entry. Firmware 0.3.0 cannot report its tool, so SDK 0.2.2 blocks PC Cartesian modes on it.
+- Keep Robot.forward() as offline flange FK. Use forward_tcp() with a tool snapshot, or cartesian_hold() for the first target after switching. The GUI shows TCP axes, center of mass, revision and flash status. Examples 12 and 13 check the tool before enabling.
+
 ## 0.2.1 — 2026-11-28
 
 - API reference built by Doxygen from the source: four sites per release, English and Chinese, each with the C++ API and the Python API, and every page switches between the two languages and the two APIs (`docs/reference/doxygen_site.py`, CMake target `api_doxygen`). Every public C++ name is documented, and an undocumented one fails the build.

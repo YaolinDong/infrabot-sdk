@@ -188,6 +188,23 @@ PYBIND11_MODULE(infrabot_native, m) {
         RO(DiagnosticsInfo,heap_min_free_bytes) RO(DiagnosticsInfo,stack_free_control_bytes) RO(DiagnosticsInfo,stack_free_status_bytes)
         RO(DiagnosticsInfo,stack_free_ethernet_bytes) RO(DiagnosticsInfo,drive_state) RO(DiagnosticsInfo,controller_status)
         RO(DiagnosticsInfo,invalid_reason);
+#undef PY
+#define PY ToolParams
+    using Vector3=std::array<float,3>;
+#define GEOMETRY(F) .def_property(#F,[](const ToolParams& p){return p.F;}, \
+    [](ToolParams& p,decltype(ToolParams::F) v){p.F=v;p.active=false;},pydoc::field::ToolParams::F)
+    py::class_<ToolParams>(m,"ToolParams",pydoc::ToolParams)
+        .def(py::init([](float mass,Vector3 com,Vector3 tcp,Vector3 rpy){
+            ToolParams p;p.mass_kg=mass;p.com_m=com;p.tcp_m=tcp;p.rpy_rad=rpy;return p;
+        }),pydoc::field::ToolParams::init,py::kw_only(),py::arg("mass_kg")=0.f,
+           py::arg("com_m")=Vector3{},py::arg("tcp_m")=Vector3{},py::arg("rpy_rad")=Vector3{})
+        RO(ToolParams,name) RO(ToolParams,id) RO(ToolParams,revision)
+        GEOMETRY(mass_kg) GEOMETRY(com_m) GEOMETRY(tcp_m) GEOMETRY(rpy_rad)
+        RO(ToolParams,active) RO(ToolParams,flash_pending) RO(ToolParams,flash_failed)
+        .def_property_readonly("tcp_location",&ToolParams::tcp_location,pydoc::field::ToolParams::tcp_location)
+        .def("to_tcp",&ToolParams::to_tcp,pydoc::field::ToolParams::to_tcp,py::arg("flange"))
+        .def("to_flange",&ToolParams::to_flange,pydoc::field::ToolParams::to_flange,py::arg("tcp"));
+#undef GEOMETRY
 #undef RO
 #undef RW
 #undef PY
@@ -253,7 +270,42 @@ PYBIND11_MODULE(infrabot_native, m) {
         .def("set_parameter",[](Robot& r,uint16_t id,float value){std::string e;ParameterInfo p;require(r.set_parameter(id,value,p,e),e);return p;},pydoc::robot::set_parameter_id,py::arg("id"),py::arg("value"),Unlock())
         .def("set_parameter",[](Robot& r,const std::string& name,float value){std::string e;ParameterInfo p;require(r.set_parameter(name,value,p,e),e);return p;},pydoc::robot::set_parameter_name,py::arg("name"),py::arg("value"),Unlock())
         .def("diagnostics",[](Robot& r){std::string e;DiagnosticsInfo d;require(r.diagnostics(d,e),e);return d;},pydoc::robot::diagnostics,Unlock())
-        .def_static("forward",&Robot::forward,pydoc::robot::forward,py::arg("joints"),Unlock());
+        .def_static("forward",&Robot::forward,pydoc::robot::forward,py::arg("joints"),Unlock())
+        .def_static("forward_tcp",&Robot::forward_tcp,pydoc::robot::forward_tcp,py::arg("joints"),py::arg("tool"),Unlock())
+        .def("cartesian_hold",[](Robot& r){std::string e;Pose p;require(r.cartesian_hold(p,e),e);return p;},
+             pydoc::robot::cartesian_hold,Unlock());
+    py::class_<Tool>(m,"Tool",pydoc::Tool)
+        .def(py::init<const Robot&>(),pydoc::tool::init,py::arg("robot"),py::keep_alive<1,2>())
+        .def_static("read_active",[](const std::string& ip, uint16_t cmd, uint16_t tel){
+            std::string e;ToolParams p;require(Tool::read_active(ip,p,e,cmd,tel),e);return p;
+        },pydoc::tool::read_active,py::arg("address"),py::arg("command_port")=INFRABOT_COMMAND_PORT,
+        py::arg("telemetry_port")=INFRABOT_TELEMETRY_PORT,Unlock())
+        .def("name",[](const Tool& t){std::string e,n;require(t.name(n,e),e);return n;},pydoc::tool::name,Unlock())
+        .def("list",[](const Tool& t){std::string e;std::vector<std::string> v;require(t.list(v,e),e);return v;},
+             pydoc::tool::list,Unlock())
+        .def("exist",[](const Tool& t,const std::string& n){
+            std::string e;bool found=false;require(t.exist(n,found,e),e);return found;
+        },pydoc::tool::exist,py::arg("name"),Unlock())
+        .def("params",[](const Tool& t){std::string e;ToolParams p;require(t.params(p,e),e);return p;},
+             pydoc::tool::params,Unlock())
+        .def("params",[](const Tool& t,const std::string& n){
+            std::string e;ToolParams p;require(t.params(n,p,e),e);return p;
+        },pydoc::tool::named,py::arg("name"),Unlock())
+        .def("add",[](const Tool& t,const std::string& n,const ToolParams& p){
+            std::string e;ToolParams v;require(t.add(n,p,v,e),e);return v;
+        },pydoc::tool::add,py::arg("name"),py::arg("params"),Unlock())
+        .def("update",[](const Tool& t,const std::string& n,const ToolParams& p){
+            std::string e;ToolParams v;require(t.update(n,p,v,e),e);return v;
+        },pydoc::tool::update,py::arg("name"),py::arg("params"),Unlock())
+        .def("rename",[](const Tool& t,const std::string& n,const std::string& next){
+            std::string e;ToolParams v;require(t.rename(n,next,v,e),e);return v;
+        },pydoc::tool::rename,py::arg("name"),py::arg("new_name"),Unlock())
+        .def("remove",[](const Tool& t,const std::string& n){
+            std::string e;ToolParams v;require(t.remove(n,v,e),e);return v;
+        },pydoc::tool::remove,py::arg("name"),Unlock())
+        .def("switch",[](const Tool& t,const std::string& n){
+            std::string e;ToolParams v;require(t.switch_tool(n,v,e),e);return v;
+        },pydoc::tool::activate,py::arg("name"),Unlock());
     m.attr("ARM_MASK") = INFRABOT_ARM_MASK;
     m.attr("CAP_JOINT_RT") = INFRABOT_CAP_JOINT_RT;
     m.attr("CAP_GROUPS") = INFRABOT_CAP_GROUPS;
@@ -264,6 +316,8 @@ PYBIND11_MODULE(infrabot_native, m) {
     m.attr("CAP_LOCAL_GRAVITY") = INFRABOT_CAP_LOCAL_GRAVITY;
     m.attr("CAP_PARAMETERS") = INFRABOT_CAP_PARAMETERS;
     m.attr("CAP_DIAGNOSTICS") = INFRABOT_CAP_DIAGNOSTICS;
+    m.attr("CAP_TOOL") = INFRABOT_CAP_TOOL;
+    m.attr("CAP_TOOL_CONTROL") = INFRABOT_CAP_TOOL_CONTROL;
     m.attr("PARAM_GROUP_GRAVITY") = INFRABOT_PARAM_GROUP_GRAVITY;
     m.attr("PARAM_GROUP_IMPEDANCE") = INFRABOT_PARAM_GROUP_IMPEDANCE;
     m.attr("PARAM_GROUP_ADMITTANCE") = INFRABOT_PARAM_GROUP_ADMITTANCE;

@@ -18,7 +18,7 @@ commands → stop() or switch_mode(Mode.Idle) → servo_off().
 from __future__ import annotations
 import collections.abc
 import typing
-__all__: list[str] = ['ARM_MASK', 'ARM_MAX_JOINT_VELOCITY', 'CAP_ADMITTANCE', 'CAP_CONTROLLED_STOP', 'CAP_DIAGNOSTICS', 'CAP_GROUPS', 'CAP_JOINT_RT', 'CAP_LOCAL_GRAVITY', 'CAP_PARAMETERS', 'CAP_TELEMETRY_V3', 'CartesianCommand', 'CartesianLimits', 'CartesianMoveOptions', 'ControllerLinkStats', 'DiagnosticsInfo', 'FaultEvent', 'FaultKind', 'JointCommand', 'JointState', 'JointStreamOptions', 'JointStreamStats', 'LinkStats', 'MOTOR_FEEDBACK_STALE', 'McuLogOptions', 'McuLogResult', 'Mode', 'MotionPhase', 'MotionResult', 'MotionStatus', 'MotorGroup', 'MotorProfile', 'MoveOptions', 'MoveReply', 'OperationalStatus', 'PARAM_GROUP_ADMITTANCE', 'PARAM_GROUP_GRAVITY', 'PARAM_GROUP_IMPEDANCE', 'ParameterInfo', 'REGISTER_F32', 'REGISTER_U32', 'RecordOptions', 'RecorderStats', 'Robot', 'RobotInfo', 'RobotState', 'SafetyState', 'SelfCheck', 'SerialLogOptions', 'SerialLogStats', 'StopPhase', 'StopReason', 'firmware_status', 'rollback_firmware', 'update_firmware']
+__all__: list[str] = ['ARM_MASK', 'ARM_MAX_JOINT_VELOCITY', 'CAP_ADMITTANCE', 'CAP_CONTROLLED_STOP', 'CAP_DIAGNOSTICS', 'CAP_GROUPS', 'CAP_JOINT_RT', 'CAP_LOCAL_GRAVITY', 'CAP_PARAMETERS', 'CAP_TELEMETRY_V3', 'CAP_TOOL', 'CAP_TOOL_CONTROL', 'CartesianCommand', 'CartesianLimits', 'CartesianMoveOptions', 'ControllerLinkStats', 'DiagnosticsInfo', 'FaultEvent', 'FaultKind', 'JointCommand', 'JointState', 'JointStreamOptions', 'JointStreamStats', 'LinkStats', 'MOTOR_FEEDBACK_STALE', 'McuLogOptions', 'McuLogResult', 'Mode', 'MotionPhase', 'MotionResult', 'MotionStatus', 'MotorGroup', 'MotorProfile', 'MoveOptions', 'MoveReply', 'OperationalStatus', 'PARAM_GROUP_ADMITTANCE', 'PARAM_GROUP_GRAVITY', 'PARAM_GROUP_IMPEDANCE', 'ParameterInfo', 'REGISTER_F32', 'REGISTER_U32', 'RecordOptions', 'RecorderStats', 'Robot', 'RobotInfo', 'RobotState', 'SafetyState', 'SelfCheck', 'SerialLogOptions', 'SerialLogStats', 'StopPhase', 'StopReason', 'Tool', 'ToolParams', 'firmware_status', 'rollback_firmware', 'update_firmware']
 class CartesianCommand:
     """
     An RT_CARTESIAN command, sent with Robot.servep(). pose is x, y, z in metres, then the row-major 3×3 rotation.
@@ -1558,7 +1558,12 @@ class Robot:
     @staticmethod
     def forward(joints: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(7)"]) -> typing.Annotated[list[float], "FixedSize(12)"]:
         """
-        [Non-blocking] Forward kinematics of the H7C arm: J1–J7 in rad to a tool pose (12 values).
+        [Non-blocking] Bare flange pose for J1–J7 in rad, computed offline.
+        """
+    @staticmethod
+    def forward_tcp(joints: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(7)"], tool: ToolParams) -> typing.Annotated[list[float], "FixedSize(12)"]:
+        """
+        [Non-blocking] TCP pose for J1–J7 in rad and a ToolParams snapshot.
         """
     @staticmethod
     def log_directory() -> str:
@@ -1572,6 +1577,10 @@ class Robot:
     def cancel_motion(self) -> None:
         """
         [Non-blocking] Ends the session's move with a controlled stop; the arm holds in IDLE.
+        """
+    def cartesian_hold(self) -> typing.Annotated[list[float], "FixedSize(12)"]:
+        """
+        [Non-blocking] Base-to-TCP pose latched at Cartesian mode entry. Start servep or relative movep targets here.
         """
     def clear_error(self, motor: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
@@ -1641,7 +1650,7 @@ class Robot:
         """
     def hold_command(self) -> typing.Annotated[list[float], "FixedSize(8)"]:
         """
-        [Non-blocking] The hold command read when the mode was entered (joint frame, rad, 8 values). RT streams should start here.
+        [Non-blocking] Joint hold reference at mode entry, 8 values in rad. Cartesian streams use cartesian_hold().
         """
     def info(self) -> RobotInfo:
         """
@@ -1811,7 +1820,7 @@ class Robot:
         """
     def switch_mode(self, mode: Mode) -> None:
         """
-        [Blocking, 2 s] Switches the control mode. A mode other than IDLE is entered from IDLE with the arm enabled and still. RT modes: then stream servej()/servep() starting from hold_command(). NRT modes: the SDK starts the movej/movep session. Retries for up to 1 s while the controller is still handing control over.
+        [Blocking] Enter a mode from IDLE with the arm enabled and still. Start servej() from hold_command() and servep() from cartesian_hold(). NRT modes start a hold session. An unknown TCP blocks PC Cartesian modes.
         """
     def wait_motion(self, timeout_ms: typing.SupportsInt | typing.SupportsIndex) -> MotionResult:
         """
@@ -2316,9 +2325,147 @@ class StopReason:
     @property
     def value(self) -> int:
         ...
+class Tool:
+    """
+    Tool library on the connected Robot. Library edits require CAP_TOOL_CONTROL. Close the LCD tool editor first.
+    """
+    @staticmethod
+    def read_active(address: str, command_port: typing.SupportsInt | typing.SupportsIndex = 5001, telemetry_port: typing.SupportsInt | typing.SupportsIndex = 5000) -> ToolParams:
+        """
+        [Blocking] Read the applied ToolParams from an IPv4 address without registering for telemetry or sending a heartbeat.
+        """
+    def __init__(self, robot: Robot) -> None:
+        """
+        [Non-blocking] Share the connection and keep the Robot alive.
+        """
+    def add(self, name: str, params: ToolParams) -> ToolParams:
+        """
+        [Blocking] Add a tool in a free slot and return its saved revision. Does not activate it.
+        """
+    def exist(self, name: str) -> bool:
+        """
+        [Blocking] Check for an exact saved name. Raises RuntimeError on a communication error.
+        """
+    def list(self) -> list[str]:
+        """
+        [Blocking] Flange and the saved tool names in slot order.
+        """
+    def name(self) -> str:
+        """
+        [Blocking] Name of the active tool, including Flange.
+        """
+    @typing.overload
+    def params(self) -> ToolParams:
+        """
+        [Blocking] Read the applied revision as ToolParams. Firmware 0.3.0 cannot report the TCP and raises RuntimeError.
+        """
+    @typing.overload
+    def params(self, name: str) -> ToolParams:
+        """
+        [Blocking] Get the saved revision by name. It may differ from the applied revision. Drafts are private to the LCD.
+        """
+    def remove(self, name: str) -> ToolParams:
+        """
+        [Blocking] Remove an inactive tool and return the applied tool with library flash flags.
+        """
+    def rename(self, name: str, new_name: str) -> ToolParams:
+        """
+        [Blocking] Rename a tool and return the saved revision. Keeps its geometry.
+        """
+    def switch(self, name: str) -> ToolParams:
+        """
+        [Blocking] Apply a saved revision or Flange while disabled or stationary in IDLE. Check flash_pending and flash_failed before power-off.
+        """
+    def update(self, name: str, params: ToolParams) -> ToolParams:
+        """
+        [Blocking] Replace all geometry and return the saved revision. A nonzero source revision must match. Call switch() separately to apply.
+        """
+class ToolParams:
+    """
+    Tool geometry relative to the flange. Assign whole vectors to edit a local copy. Metadata is read-only.
+    """
+    def __init__(self, *, mass_kg: typing.SupportsFloat | typing.SupportsIndex = 0.0, com_m: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], tcp_m: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], rpy_rad: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0]) -> None:
+        """
+        [Non-blocking] Build a local tool in kg, m and rad. Unspecified fields start at zero.
+        """
+    def to_flange(self, tcp: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(12)"]) -> typing.Annotated[list[float], "FixedSize(12)"]:
+        """
+        [Non-blocking] Transform a base-to-TCP pose to a flange IK target.
+        """
+    def to_tcp(self, flange: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(12)"]) -> typing.Annotated[list[float], "FixedSize(12)"]:
+        """
+        [Non-blocking] Transform a base-to-flange pose to a base-to-TCP pose.
+        """
+    @property
+    def active(self) -> bool:
+        """
+        Whether this exact revision is in use.
+        """
+    @property
+    def com_m(self) -> typing.Annotated[list[float], "FixedSize(3)"]:
+        """
+        Center of mass in flange coordinates, m.
+        """
+    @com_m.setter
+    def com_m(self, arg1: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]) -> None:
+        ...
+    @property
+    def flash_failed(self) -> bool:
+        """
+        A library write failed and is still pending.
+        """
+    @property
+    def flash_pending(self) -> bool:
+        """
+        Library changes are waiting for a flash write.
+        """
+    @property
+    def id(self) -> int:
+        """
+        Library slot 0 to 7, or 8 for Flange.
+        """
+    @property
+    def mass_kg(self) -> float:
+        """
+        Total mounted mass in kg.
+        """
+    @mass_kg.setter
+    def mass_kg(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def name(self) -> str:
+        """
+        Tool name, or Flange for the bare arm.
+        """
+    @property
+    def revision(self) -> int:
+        """
+        Revision of this record.
+        """
+    @property
+    def rpy_rad(self) -> typing.Annotated[list[float], "FixedSize(3)"]:
+        """
+        Roll, pitch and yaw in rad. Rotation is Rz Ry Rx.
+        """
+    @rpy_rad.setter
+    def rpy_rad(self, arg1: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]) -> None:
+        ...
+    @property
+    def tcp_location(self) -> typing.Annotated[list[float], "FixedSize(12)"]:
+        """
+        Flange-to-TCP pose as xyz in m followed by a row-major rotation matrix.
+        """
+    @property
+    def tcp_m(self) -> typing.Annotated[list[float], "FixedSize(3)"]:
+        """
+        TCP origin in flange coordinates, m.
+        """
+    @tcp_m.setter
+    def tcp_m(self, arg1: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]) -> None:
+        ...
 def firmware_status(ip: str, public_key_file: str = '') -> str:
     """
-    [Blocking] Reports the board's A/B slots: which is confirmed and their image IDs.
+    [Blocking] Reports the running slot: A or B, confirmed or on trial, and its image ID, e.g. "confirmed A 3f9c…"; "recovery-loader" while the board waits in its loader.
     """
 def rollback_firmware(ip: str, public_key_file: str = '') -> None:
     """
@@ -2338,6 +2485,8 @@ CAP_JOINT_RT: int = 1
 CAP_LOCAL_GRAVITY: int = 2048
 CAP_PARAMETERS: int = 16384
 CAP_TELEMETRY_V3: int = 128
+CAP_TOOL: int = 65536
+CAP_TOOL_CONTROL: int = 131072
 MOTOR_FEEDBACK_STALE: int = 16
 PARAM_GROUP_ADMITTANCE: int = 3
 PARAM_GROUP_GRAVITY: int = 1

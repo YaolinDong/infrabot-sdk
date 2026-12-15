@@ -14,7 +14,8 @@ int main(int argc, char** argv) {
     const double seconds = argc > 3 ? std::stod(argv[3]) : 4.0;
     return example::connected(argc, argv, true, [&](infrabot::Robot& robot, std::string& error) {
         example::check(robot.switch_mode(infrabot::Mode::RtCartesian, error), error);
-        const auto start = infrabot::Robot::forward(example::hold(robot));
+        infrabot::Pose start;
+        example::check(robot.cartesian_hold(start, error), error);
         infrabot::CartesianCommand command;
         command.limits.linear_velocity = 0.05f;
         command.limits.angular_velocity = 0.3f;
@@ -30,5 +31,5 @@ int main(int argc, char** argv) {
         command.pose = start;
         example::check(robot.servep(command, error), error);
         std::printf("stream ended at the start pose\n");
-    });
+    }, /*verify_tcp=*/true);
 }

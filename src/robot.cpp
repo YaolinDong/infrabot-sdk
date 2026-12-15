@@ -158,6 +158,16 @@ struct Robot::Impl {
     std::array<InfrabotDiagReply, kReplyRingSize> diag_replies{};
     size_t diag_reply_count = 0;
     std::atomic<uint32_t> diag_request{0};
+    // Tool queries can overlap between a monitor and a mode switch.
+    std::array<InfrabotToolReply, 4> tool_replies{};
+    size_t tool_reply_count = 0;
+    // Only one edit may occupy the controller's library mailbox.
+    InfrabotToolCommand tool_wait{};
+    InfrabotToolResult tool_result{};
+    std::mutex tool_operation;
+    Mode cartesian_mode = Mode::Idle;
+    Pose cartesian_start{};
+    ToolParams cartesian_tool{};
     uint32_t maintenance_pending = 0;
     uint64_t maintenance_sent_us = 0;
     std::deque<FaultEvent> faults;
@@ -564,6 +574,7 @@ struct Robot::Impl {
                 if (step == 0 || step >= 0x80000000U || head.mcu_timestamp_us <= state.joints.timestamp_us) {
                     if (now - last_telemetry_us <= kFreshMs * 1000U) { ++link.rx_invalid; return; }
                     ++state.telemetry_epoch;
+                    cartesian_mode = Mode::Idle; // never reuse a TCP across MCU restarts
                     have_rx_sequence = false;
                     feedback_us.fill(0);
                     state.joints.feedback_count.fill(0);
@@ -615,6 +626,8 @@ struct Robot::Impl {
             state.modes_supported = (head.mode & INFRABOT_MODE_FLAG_SUPPORTED) != 0;
             state.profile_ready = (head.mode & INFRABOT_MODE_FLAG_PROFILE_READY) != 0;
             state.mode = static_cast<Mode>(INFRABOT_MODE_FROM_BYTE(head.mode));
+            if (state.mode != cartesian_mode || (head.enabled_mask & INFRABOT_ARM_MASK) != INFRABOT_ARM_MASK)
+                cartesian_mode = Mode::Idle;
             state.profile = static_cast<MotorProfile>(INFRABOT_PROFILE_FROM_BYTE(head.mode));
             state.command_active = head.command_active != 0;
             state.command_applied_sequence = head.command_applied_sequence;
@@ -734,6 +747,34 @@ struct Robot::Impl {
                     // Only the board: a second PC or a router broadcast is not the MCU.
                     if (source.sin_addr.s_addr != board_command.sin_addr.s_addr) continue;
                     if (which == 1) {
+                        if (size == sizeof(InfrabotToolResult) && source.sin_port == board_command.sin_port) {
+                            InfrabotToolResult r;
+                            std::memcpy(&r, buffer.data(), sizeof(r));
+                            if (r.magic == INFRABOT_MAGIC_TOOL_RESULT && r.version == INFRABOT_TOOL_V1 &&
+                                r.crc32 == infrabot_crc32(&r, offsetof(InfrabotToolResult, crc32))) {
+                                std::lock_guard<std::mutex> lock(mutex);
+                                if (tool_wait.request_id && r.request_id == tool_wait.request_id &&
+                                    r.op == tool_wait.op && r.serial == tool_wait.serial &&
+                                    (!tool_wait.ticket || r.ticket == tool_wait.ticket)) {
+                                    tool_result = r;
+                                    cv.notify_all();
+                                }
+                            }
+                            continue;
+                        }
+                        if (size == sizeof(InfrabotToolReply) && source.sin_port == board_command.sin_port) {
+                            InfrabotToolReply reply;
+                            std::memcpy(&reply, buffer.data(), sizeof(reply));
+                            if (reply.magic == INFRABOT_MAGIC_TOOL_REPLY && reply.version == INFRABOT_TOOL_V1 &&
+                                reply.crc32 == infrabot_crc32(&reply, offsetof(InfrabotToolReply, crc32))) {
+                                {
+                                    std::lock_guard<std::mutex> lock(mutex);
+                                    tool_replies[tool_reply_count++ % tool_replies.size()] = reply;
+                                }
+                                cv.notify_all();
+                            }
+                            continue;
+                        }
                         if (size == sizeof(InfrabotParamReply) && source.sin_port == board_command.sin_port) {
                             InfrabotParamReply reply;
                             std::memcpy(&reply, buffer.data(), sizeof(reply));
@@ -791,6 +832,8 @@ struct Robot::Impl {
                         state.enabled && (state.mode == Mode::NrtJoint || state.mode == Mode::NrtCartesian) &&
                         (state.enabled_mask & INFRABOT_ARM_MASK) == INFRABOT_ARM_MASK && !maintenance_pending;
                 cartesian = state.mode == Mode::NrtCartesian;
+                ready = ready && cartesian == session.cartesian() &&
+                        (!cartesian || cartesian_mode == Mode::NrtCartesian);
                 for (size_t i = 0; i < INFRABOT_ARM_AXES; ++i)
                     ready = ready && state.joints.drive_state[i] == INFRABOT_DRIVE_ENABLED &&
                             std::fabs(state.joints.velocity[i]) <= kStillVelocity;
@@ -802,6 +845,13 @@ struct Robot::Impl {
         }
         motion::Request packet;
         if (session.poll(now, packet)) {
+            if (packet.op == motion::MoveP) {
+                std::lock_guard<std::mutex> state_lock(mutex);
+                if (cartesian_mode != Mode::NrtCartesian || !fresh_locked()) {
+                    session.fail("笛卡尔会话的工具或遥测已失效", now);
+                    return;
+                }
+            }
             std::string error;
             if (!send_to(board_command, &packet, sizeof(packet), error)) session.fail("move UDP 发送失败", now);
         }
@@ -860,6 +910,7 @@ struct Robot::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             controlled = controlled_stop_locked();
+            cartesian_mode = Mode::Idle;
         }
         {
             std::lock_guard<std::mutex> lock(session_mutex);
@@ -985,7 +1036,9 @@ Robot::Robot(std::string address, uint16_t command_port, uint16_t telemetry_port
 
 Robot::~Robot() { disconnect(); }
 
-bool Robot::connect(std::string &error) {
+bool Robot::connect(std::string &error) { return connect_impl(error, false); }
+
+bool Robot::connect_impl(std::string &error, bool tools_only) {
     error.clear();
     disconnect();
     auto &d = *impl_;
@@ -1003,6 +1056,8 @@ bool Robot::connect(std::string &error) {
         d.have_last_reply = false;
         d.param_reply_count = 0;
         d.diag_reply_count = 0;
+        d.tool_reply_count = 0;
+        d.cartesian_mode = Mode::Idle;
         {
             std::lock_guard<std::mutex> names(d.param_mutex);
             d.param_list.clear();
@@ -1035,29 +1090,31 @@ bool Robot::connect(std::string &error) {
     d.board_telemetry = board;
     d.board_telemetry.sin_port = htons(d.telemetry_port);
     d.command_fd = socket(AF_INET, SOCK_DGRAM, 0);
-    d.telemetry_fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (d.command_fd < 0 || d.telemetry_fd < 0) {
+    if (!tools_only) d.telemetry_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (d.command_fd < 0 || (!tools_only && d.telemetry_fd < 0)) {
         error = std::string("创建 socket 失败：") + std::strerror(errno);
         disconnect();
         return false;
     }
-    int reuse = 1;
-    setsockopt(d.telemetry_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-    int receive_buffer = 4 * 1024 * 1024;
-    setsockopt(d.telemetry_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer));
-    sockaddr_in local{};
-    local.sin_family = AF_INET;
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-    local.sin_port = htons(d.telemetry_port);
-    if (bind(d.telemetry_fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) != 0) {
-        error = std::string("绑定本地遥测端口失败：") + std::strerror(errno);
-        disconnect();
-        return false;
+    if (!tools_only) {
+        int reuse = 1;
+        setsockopt(d.telemetry_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        int receive_buffer = 4 * 1024 * 1024;
+        setsockopt(d.telemetry_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer));
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = htonl(INADDR_ANY);
+        local.sin_port = htons(d.telemetry_port);
+        if (bind(d.telemetry_fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) != 0) {
+            error = std::string("绑定本地遥测端口失败：") + std::strerror(errno);
+            disconnect();
+            return false;
+        }
     }
     if (!d.negotiate_info(error)) { disconnect(); return false; }
     // Any datagram to the telemetry port registers this socket for telemetry.
     const char hello[] = "infrabot_sdk";
-    if (sendto(d.telemetry_fd, hello, sizeof(hello) - 1, 0, reinterpret_cast<const sockaddr *>(&d.board_telemetry),
+    if (!tools_only && sendto(d.telemetry_fd, hello, sizeof(hello) - 1, 0, reinterpret_cast<const sockaddr *>(&d.board_telemetry),
                sizeof(d.board_telemetry)) < 0) {
         error = std::string("遥测注册发送失败：") + std::strerror(errno);
         disconnect();
@@ -1069,7 +1126,7 @@ bool Robot::connect(std::string &error) {
     }
     d.running.store(true, std::memory_order_release);
     d.rx_thread = std::thread(&Impl::rx_loop, impl_.get());
-    d.service_thread = std::thread(&Impl::service_loop, impl_.get());
+    if (!tools_only) d.service_thread = std::thread(&Impl::service_loop, impl_.get());
     d.event("connect " + d.address);
     return true;
 }
@@ -1079,7 +1136,12 @@ void Robot::disconnect() {
     auto &d = *impl_;
     std::lock_guard<std::mutex> control(d.stream_control_mutex);
     d.joint_stream.halt();
-    d.running.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(d.mutex);
+        d.tool_wait = {};
+        d.running.store(false, std::memory_order_release);
+    }
+    d.cv.notify_all();
     if (d.command_fd >= 0) shutdown(d.command_fd, SHUT_RDWR);
     if (d.telemetry_fd >= 0) shutdown(d.telemetry_fd, SHUT_RDWR);
     if (d.rx_thread.joinable()) d.rx_thread.join();
@@ -1089,6 +1151,7 @@ void Robot::disconnect() {
     d.command_fd = d.telemetry_fd = -1;
     std::lock_guard<std::mutex> lock(d.mutex);
     d.state.connected = false;
+    d.cartesian_mode = Mode::Idle;
     d.last_telemetry_us = 0;
 }
 
@@ -1099,6 +1162,150 @@ bool Robot::connected() const {
 RobotInfo Robot::info() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->info;
+}
+bool Robot::read_tools(InfrabotToolReply &out, std::string &error) const {
+    auto &d = *impl_;
+    std::unique_lock<std::mutex> lock(d.mutex);
+    if (!d.state.connected || !d.running) { error = "未连接"; return false; }
+    if (!(d.info.capabilities & INFRABOT_CAP_TOOL)) {
+        // These exact stock releases predate configurable tools. Neither a
+        // V1-only handshake nor a git-describe suffix proves a fixed flange.
+        const auto &v = d.info.firmware;
+        if (v == "v0.1.0" || v == "v0.1.1" || v == "v0.1.2" || v == "v0.2.0") {
+            out = {};
+            out.active_id = INFRABOT_TOOL_FLANGE;
+            std::strcpy(out.applied.name, "Flange");
+            return true;
+        }
+        error = "无法确认当前 TCP（无 INFRABOT_CAP_TOOL），请升级至支持工具同步的固件";
+        return false;
+    }
+    InfrabotToolRequest query{};
+    query.magic = INFRABOT_MAGIC_TOOL_REQUEST;
+    query.version = INFRABOT_TOOL_V1;
+    query.request_id = ++d.sequence;
+    query.crc32 = infrabot_crc32(&query, offsetof(InfrabotToolRequest, crc32));
+    bool received = false;
+    for (int attempt = 0; attempt < 3 && !received && d.running; ++attempt) {
+        if (!d.send_to(d.board_command, &query, sizeof(query), error)) return false;
+        d.cv.wait_for(lock, std::chrono::milliseconds(80), [&] {
+            if (!d.running) return true;
+            for (size_t i = 0; i < std::min(d.tool_reply_count, d.tool_replies.size()); ++i) {
+                if (d.tool_replies[i].request_id != query.request_id) continue;
+                out = d.tool_replies[i];
+                received = true;
+                return true;
+            }
+            return false;
+        });
+    }
+    if (!received) error = "工具快照应答超时或连接已断开";
+    return received;
+}
+bool Robot::tool_command(InfrabotToolCommand q, InfrabotToolResult& out, std::string& error) const {
+    auto& d = *impl_;
+    error.clear();
+    if (q.op < INFRABOT_TOOL_ADD || q.op > INFRABOT_TOOL_SWITCH) {
+        error = "不支持的工具管理操作";
+        return false;
+    }
+    std::unique_lock<std::mutex> single(d.tool_operation, std::try_to_lock);
+    if (!single) {
+        error = "本连接已有工具操作进行中";
+        return false;
+    }
+    const uint64_t deadline = now_us() + 5000000ULL;
+    uint64_t epoch;
+    q.magic = INFRABOT_MAGIC_TOOL_COMMAND;
+    q.version = INFRABOT_TOOL_V1;
+    q.request_id = (static_cast<uint32_t>(now_us()) ^ ++d.sequence) | 1U;
+    {
+        std::unique_lock<std::mutex> lock(d.mutex);
+        if (!d.running || !d.state.connected) {
+            error = "未连接";
+            return false;
+        }
+        if (!(d.info.capabilities & INFRABOT_CAP_TOOL_CONTROL)) {
+            error = "固件不支持工具管理 (INFRABOT_CAP_TOOL_CONTROL)";
+            return false;
+        }
+        d.cv.wait_for(lock, std::chrono::milliseconds(500), [&] { return !d.running || d.fresh_locked(); });
+        if (!d.running || !d.fresh_locked()) {
+            error = "MCU 遥测未连接或已过期";
+            return false;
+        }
+        if (d.state.mode != Mode::Idle) {
+            error = "请先切换至 IDLE";
+            return false;
+        }
+        epoch = d.state.telemetry_epoch;
+        d.tool_wait = q;
+    }
+    // Cancel an unconfirmed edit on timeout. Never repeat a write with a new ticket.
+    struct Guard {
+        Impl& d;
+        bool finished = false;
+        ~Guard() {
+            std::lock_guard<std::mutex> lock(d.mutex);
+            auto cancel = d.tool_wait;
+            d.tool_wait = {};
+            if (!finished && d.running && cancel.ticket) {
+                cancel.cancel = 1;
+                cancel.crc32 = infrabot_crc32(&cancel, offsetof(InfrabotToolCommand, crc32));
+                std::string ignored;
+                (void)d.send_to(d.board_command, &cancel, sizeof(cancel), ignored);
+            }
+        }
+    } guard{d};
+    const auto aborted = [&] {
+        return !d.running || d.tool_wait.request_id != q.request_id || d.state.telemetry_epoch != epoch;
+    };
+    for (;;) {
+        std::unique_lock<std::mutex> lock(d.mutex);
+        if (q.serial > 1) {
+            d.cv.wait_for(lock, std::chrono::milliseconds(35), aborted);
+        }
+        if (aborted()) {
+            error = "工具操作的连接已失效，请重新读取工具库";
+            return false;
+        }
+        q.crc32 = infrabot_crc32(&q, offsetof(InfrabotToolCommand, crc32));
+        d.tool_wait = q;
+        d.tool_result = {};
+        const auto received = [&] { return d.tool_result.request_id != 0 || aborted(); };
+        // A flash write with disabled drives can delay the acknowledgement.
+        const unsigned attempts = q.ticket ? 48 : 3;
+        for (unsigned i = 0; i < attempts && now_us() < deadline; ++i) {
+            if (!d.send_to(d.board_command, &q, sizeof(q), error)) return false;
+            if (d.cv.wait_for(lock, std::chrono::milliseconds(80), received)) break;
+        }
+        if (aborted()) {
+            error = "工具操作的连接已失效，请重新读取工具库";
+            return false;
+        }
+        if (!d.tool_result.request_id) {
+            error = q.ticket ? "工具写入结果未知，请先重新读取工具库" : "工具操作准备超时";
+            return false;
+        }
+        out = d.tool_result;
+        lock.unlock();
+        if (!q.ticket && out.status == INFRABOT_TOOL_PREPARED && out.ticket) {
+            q.ticket = out.ticket;
+            q.serial = 1;
+            continue;
+        }
+        if (q.ticket && out.status == INFRABOT_TOOL_RUNNING) {
+            ++q.serial;
+            continue;
+        }
+        if (out.status == INFRABOT_TOOL_RUNNING || out.status == INFRABOT_TOOL_PREPARED ||
+            (out.status == INFRABOT_TOOL_OK && !q.ticket)) {
+            error = "工具操作应答次序无效";
+            return false;
+        }
+        guard.finished = true;
+        return true; // Tool verifies the returned profile and revision
+    }
 }
 RobotState Robot::state() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -1259,6 +1466,7 @@ bool Robot::stop(std::string &error, bool wait) {
     d.joint_stream.halt();
     {
         std::lock_guard<std::mutex> lock(d.mutex);
+        d.cartesian_mode = Mode::Idle;
         if (wait && !d.fresh_locked()) { error = "MCU 遥测未连接或已过期"; return false; }
         if (!d.controlled_stop_locked()) {
             error = "固件不支持受控停止（INFRABOT_CAP_CONTROLLED_STOP）；未发送。可用 servo_off 失能";
@@ -1337,6 +1545,10 @@ bool Robot::switch_mode(Mode mode, std::string &error) { return enter_mode(mode,
 bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
     auto &d = *impl_;
     std::lock_guard<std::mutex> control(d.stream_control_mutex);
+    const bool cartesian = mode == Mode::RtCartesian || mode == Mode::NrtCartesian;
+    ToolParams tool;
+    bool guarded = false;
+    uint64_t entry_epoch = 0;
     if (reply_status) *reply_status = INFRABOT_REPLY_OK;
     if (mode == Mode::Unknown || static_cast<uint8_t>(mode) > INFRABOT_CONTROL_CARTESIAN_ADMITTANCE) {
         error = "控制模式无效";
@@ -1345,7 +1557,11 @@ bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
     {
         std::lock_guard<std::mutex> lock(d.mutex);
         if (!d.fresh_locked() || !d.state.modes_supported) { error = "请连接支持模式状态机的固件，并确认遥测新鲜"; return false; }
-        if (mode == d.state.mode) return true;
+        if (mode == d.state.mode) {
+            if (!cartesian || d.cartesian_mode == mode) return true;
+            error = "当前连接没有已核对的笛卡尔保持位姿，请先回到 IDLE";
+            return false;
+        }
         if (mode != Mode::Idle) {
             if (!d.state.profile_ready || (d.state.enabled_mask & INFRABOT_ARM_MASK) != INFRABOT_ARM_MASK ||
                 d.state.mode != Mode::Idle) {
@@ -1368,7 +1584,12 @@ bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
             error = "切换前机械臂必须静止（速度 ≤ 0.05 rad/s）";
             return false;
         }
+        guarded = cartesian && (d.info.capabilities & INFRABOT_CAP_TOOL);
+        entry_epoch = d.state.telemetry_epoch;
     }
+    // Do this before changing mode or starting an RT stream. The MCU
+    // compares the key on the control tick that accepts the transition.
+    if (cartesian && !Tool(*this).params(tool, error)) return false;
     {
         std::lock_guard<std::mutex> lock(d.session_mutex);
         const auto snapshot = d.session.snapshot(now_us());
@@ -1393,6 +1614,10 @@ bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
     MaintenanceRequest r;
     r.command = INFRABOT_CMD_SET_CONTROL_MODE;
     r.mode = static_cast<uint8_t>(mode);
+    if (guarded) {
+        r.register_id = INFRABOT_TOOL_GUARD;
+        r.value = infrabot_tool_frame_key(tool.tcp_m.data(), tool.rpy_rad.data());
+    }
     InfrabotMaintenanceReply reply{};
     // Two refusals pass within a second, so the request is repeated for that
     // long: the MCU hands control of an enabled arm to a new endpoint only
@@ -1438,7 +1663,20 @@ bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
     }
     if (mode != Mode::Idle) {
         std::string hold_error;
-        if (!d.read_hold(hold, hold_error)) d.event("hold command query failed; seeding from feedback: " + hold_error);
+        if (!d.read_hold(hold, hold_error)) {
+            if (guarded) {
+                d.stop_without_waiting("no confirmed Cartesian hold command");
+                error = "无法读取笛卡尔保持指令，已请求受控停止：" + hold_error;
+                return false;
+            }
+            d.event("hold command query failed; seeding from feedback: " + hold_error);
+        }
+    }
+    Pose initial_tcp{};
+    if (cartesian) {
+        std::array<float, 7> joints{};
+        std::copy_n(hold.begin(), joints.size(), joints.begin());
+        initial_tcp = forward_tcp(joints, tool);
     }
     {
         std::lock_guard<std::mutex> lock(d.mutex);
@@ -1456,13 +1694,11 @@ bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
         if (mode == Mode::NrtJoint) {
             prepared = d.session.prepare(to_parameters(d.default_move, d.hold_reference), id, now_us(), prepare_error);
         } else if (mode == Mode::NrtCartesian) {
-            std::array<float, 7> joints{};
-            std::copy_n(hold.begin(), 7, joints.begin());
             motion::CartesianParameters p;
             const auto &o = d.default_cartesian;
             p.timeout_ms = o.timeout_ms; p.dwell_ms = o.dwell_ms;
             p.position_tolerance = o.position_tolerance; p.velocity_tolerance = o.velocity_tolerance;
-            p.pose = forward(joints);
+            p.pose = initial_tcp;
             p.cartesian_limits = limits_to_wire(o.limits);
             for (size_t i = 0; i < INFRABOT_ARM_AXES; ++i) {
                 p.velocity_max[i] = o.velocity_max[i] > 0 ? std::min(o.velocity_max[i], kCartesianJointVelocityCap[i]) :
@@ -1480,8 +1716,22 @@ bool Robot::enter_mode(Mode mode, std::string &error, uint8_t *reply_status) {
         return false;
     }
     if (!d.wait_state(500, [&](const RobotState &s) { return s.mode == mode; })) {
+        if (cartesian) d.stop_without_waiting("Cartesian mode not confirmed");
         error = "MCU 未在遥测中确认控制模式";
         return false;
+    }
+    if (cartesian) {
+        std::unique_lock<std::mutex> lock(d.mutex);
+        if (d.state.mode != mode || !d.fresh_locked() || d.state.telemetry_epoch != entry_epoch ||
+            (d.state.enabled_mask & INFRABOT_ARM_MASK) != INFRABOT_ARM_MASK) {
+            lock.unlock();
+            d.stop_without_waiting("Cartesian mode lost during entry");
+            error = "笛卡尔模式切换期间状态已改变";
+            return false;
+        }
+        d.cartesian_start = initial_tcp;
+        d.cartesian_tool = tool;
+        d.cartesian_mode = mode;
     }
     return true;
 }
@@ -1579,6 +1829,18 @@ std::array<float, 8> Robot::hold_command() const {
     return impl_->hold;
 }
 
+bool Robot::cartesian_hold(Pose &pose, std::string &error, ToolParams *tool) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->state.connected || !impl_->fresh_locked() || impl_->cartesian_mode == Mode::Idle ||
+        impl_->state.mode != impl_->cartesian_mode) {
+        error = "当前连接没有有效的笛卡尔保持位姿";
+        return false;
+    }
+    pose = impl_->cartesian_start;
+    if (tool) *tool = impl_->cartesian_tool;
+    return true;
+}
+
 bool Robot::read_hold_command(std::array<float, 8> &position, std::string &error) {
     return impl_->read_hold(position, error);
 }
@@ -1653,7 +1915,8 @@ bool Robot::submit_movep(const Pose &pose, const CartesianMoveOptions &o, std::s
     bool posvel;
     {
         std::lock_guard<std::mutex> lock(d.mutex);
-        if (d.state.mode != Mode::NrtCartesian || !d.fresh_locked()) { error = "请先切换到 NRT_CARTESIAN（遥测需新鲜）"; return false; }
+        if (d.state.mode != Mode::NrtCartesian || d.cartesian_mode != Mode::NrtCartesian ||
+            !d.fresh_locked()) { error = "请先切换到 NRT_CARTESIAN（遥测需新鲜）"; return false; }
         posvel = d.state.profile == MotorProfile::PositionVelocity;
     }
     motion::CartesianParameters p;
@@ -1996,6 +2259,13 @@ bool Robot::send_joint_stream(const std::array<int32_t, 8> &target_mrad, const S
 bool Robot::send_cartesian_stream(const Pose &pose, const StreamProfile &s, const std::array<uint16_t, 4> &limits,
                                   std::string &error) {
     auto &d = *impl_;
+    {
+        std::lock_guard<std::mutex> lock(d.mutex);
+        if (!d.state.connected || d.cartesian_mode != Mode::RtCartesian || !d.fresh_locked()) {
+            error = "未确认 RT_CARTESIAN 工具或遥测过期";
+            return false;
+        }
+    }
     InfrabotCartesianStream p{};
     p.magic = INFRABOT_MAGIC_COMMAND; p.version = INFRABOT_COMMAND_V7; p.motor_count = INFRABOT_MOTOR_COUNT;
     p.sequence = ++d.sequence; p.command = INFRABOT_CMD_MIT; p.pc_timestamp_us = now_us();
@@ -2011,7 +2281,16 @@ bool Robot::send_cartesian_stream(const Pose &pose, const StreamProfile &s, cons
     return d.send_to(d.board_command, &p, sizeof(p), error);
 }
 
+static bool direct_mode_allowed(const MaintenanceRequest &request, std::string &error) {
+    if (request.command == INFRABOT_CMD_SET_CONTROL_MODE &&
+        (request.mode == INFRABOT_CONTROL_RT_CARTESIAN || request.mode == INFRABOT_CONTROL_NRT_CARTESIAN)) {
+        error = "请用 switch_mode() 进入笛卡尔模式，以核对工具和保持位姿";
+        return false;
+    }
+    return true;
+}
 bool Robot::send_maintenance(const MaintenanceRequest &request, uint32_t &sequence, std::string &error) {
+    if (!direct_mode_allowed(request, error)) return false;
     return impl_->send_maintenance(request, sequence, error);
 }
 bool Robot::wait_maintenance(uint32_t sequence, InfrabotMaintenanceReply &reply, uint32_t timeout_ms,
@@ -2020,6 +2299,7 @@ bool Robot::wait_maintenance(uint32_t sequence, InfrabotMaintenanceReply &reply,
 }
 bool Robot::maintenance(const MaintenanceRequest &request, InfrabotMaintenanceReply &reply, uint32_t timeout_ms,
                         std::string &error) {
+    if (!direct_mode_allowed(request, error)) return false;
     return impl_->maintenance(request, reply, timeout_ms, error);
 }
 bool Robot::maintenance_pending() const {

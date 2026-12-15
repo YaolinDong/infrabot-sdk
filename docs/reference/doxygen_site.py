@@ -129,7 +129,9 @@ def version_text():
 SHOWS = {  # docs/examples.md, "What it shows", per program number
     line.split("|")[1].strip(): line.split("|")[3].strip()
     for line in (ROOT / "docs" / "examples.md").read_text(encoding="utf-8").splitlines()
-    if line.startswith("| ") and line.split("|")[1].strip().isdigit()}
+    # The separate three-column arguments table also starts with an
+    # example number. Its Python flags must not replace the C++ synopsis.
+    if line.startswith("| ") and line.count("|") == 5 and line.split("|")[1].strip().isdigit()}
 
 EXAMPLES = {
     "cpp": ("cpp", "*.cpp", "example.hpp"),
@@ -137,21 +139,17 @@ EXAMPLES = {
 }
 
 EXAMPLE_INTRO = {
-    ("cpp", "en"): "The programs of `examples/cpp`. Each uses the helper `example.hpp`, which connects, "
-                   "applies the motor profile, enables the arm and stops it at the end.",
-    ("cpp", "zh"): "`examples/cpp` 中的程序。每个程序都使用辅助文件 `example.hpp`，"
-                   "它负责连接、应用电机模式、使能机械臂并在结束时停止。",
-    ("python", "en"): "The programs of `examples/python`. Each uses the helper `example_common.py`, which "
-                      "connects, applies the motor profile, enables the arm and stops it at the end.",
-    ("python", "zh"): "`examples/python` 中的程序。每个程序都使用辅助文件 `example_common.py`，"
-                      "它负责连接、应用电机模式、使能机械臂并在结束时停止。",
+    ("cpp", "en"): "C++ examples. Check the drive and motion requirements of each program before running it.",
+    ("cpp", "zh"): "C++ 示例。运行前请核对相应程序对驱动状态和运动空间的要求。",
+    ("python", "en"): "Python examples. Check the drive and motion requirements of each program before running it.",
+    ("python", "zh"): "Python 示例。运行前请核对相应程序对驱动状态和运动空间的要求。",
 }
 
 HELPER_TEXT = {
-    ("cpp", "en"): "The connection, enable and stop sequence every C++ program uses.",
-    ("cpp", "zh"): "每个 C++ 程序使用的连接、使能和停止流程。",
-    ("python", "en"): "The connection, enable and stop sequence every Python program uses.",
-    ("python", "zh"): "每个 Python 程序使用的连接、使能和停止流程。",
+    ("cpp", "en"): "Shared C++ connection helper with optional enable and stop.",
+    ("cpp", "zh"): "C++ 公共连接函数，可选使能和停止。",
+    ("python", "en"): "Shared Python connection helper with optional enable and stop.",
+    ("python", "zh"): "Python 公共连接函数，可选使能和停止。",
 }
 
 
@@ -197,6 +195,9 @@ def translate_page(page, table, missing):
         return match.group(0).replace(inner, chinese, 1)
     # The brief of a member, in its summary row.
     page = re.sub(r'(<td class="(?:mdescRight|memdoc)")[^>]*>(.*?)</td>', cell, page, flags=re.S)
+    # Short warnings and @param descriptions can be emitted without <p>.
+    page = re.sub(r'(<dd>)(.*?)</dd>', cell, page, flags=re.S)
+    page = re.sub(r'(<td class="paramname">[^<]*</td><td>)(.*?)</td>', cell, page, flags=re.S)
 
     def heading(match):
         return match.group(1) + table.get(canonical(match.group(2)), match.group(2)) + match.group(3)
