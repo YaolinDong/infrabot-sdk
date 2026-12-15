@@ -18,6 +18,18 @@ PYBIND11_MODULE(_infrabot_test_mcu, m) {
     using F = fake::FakeMcu;
     py::class_<F>(m, "FakeMcu")
         .def(py::init<>()).def("calibrate", &F::calibrate_for_test)
+        .def("set_test_tool", &F::set_test_tool,py::arg("z")=.1f,py::arg("yaw")=1.57079633f)
+        .def("set_frame", [](F& f, const std::array<float,3>& offset, const std::array<float,3>& rpy) {
+            InfrabotToolReply r{};
+            r.applied = {"Test", 4, .5f, {}, {}, {}};
+            std::memcpy(r.applied.tcp_m, offset.data(), sizeof(r.applied.tcp_m));
+            std::memcpy(r.applied.rpy_rad, rpy.data(), sizeof(r.applied.rpy_rad));
+            r.saved[0] = r.applied;
+            f.set_tools(r);
+        })
+        .def_property("supports_tools", [](F& f){return f.supports_tools.load();}, [](F& f,bool v){f.supports_tools=v;})
+        .def_property("supports_tool_control", [](F& f){return f.supports_tool_control.load();}, [](F& f,bool v){f.supports_tool_control=v;})
+        .def_property_readonly("tool_commits", [](F& f){return f.tool_commits.load();})
         .def("shift_arm", &F::shift_arm_for_test)
         .def_property("protocol_major", [](F& f){return f.protocol_major.load();}, [](F& f,uint16_t v){f.protocol_major=v;})
         .def_property("v1_only", [](F& f){return f.v1_only.load();}, [](F& f,bool v){f.v1_only=v;})
@@ -49,6 +61,7 @@ PYBIND11_MODULE(_infrabot_test_mcu, m) {
         .def_property_readonly("stop_phase", [](F& f){return f.stop_phase.load();})
         .def_property_readonly("mode", [](F& f){return f.mode.load();})
         .def_property_readonly("info_count", [](F& f){return f.info_count.load();})
+        .def_property_readonly("telemetry_registrations", [](F& f){return f.telemetry_registrations.load();})
         .def_property_readonly("heartbeat_count", [](F& f){return f.heartbeat_count.load();})
         .def("last_move_velocity", [](F& f){
             const auto r=f.last_request();

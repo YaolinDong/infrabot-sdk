@@ -245,6 +245,30 @@ struct CartesianLimits {
 /// Tool pose in the base frame: x, y, z in metres, then the row-major 3×3 rotation.
 using Pose = std::array<float, 12>;
 
+/** @brief Tool geometry and optional source revision. Distances are relative to the flange.
+ * The saved revision and the revision in use can differ. Read Tool::params()
+ * without a name to get the applied parameters. A default instance is the bare flange.
+ */
+struct ToolParams {
+    std::string name = "Flange";          ///< Unique name, or Flange for the bare arm.
+    uint8_t id = INFRABOT_TOOL_FLANGE;    ///< Slot 0–7, or 8 for the bare flange.
+    uint16_t revision = 0;                ///< Saved revision of this record.
+    float mass_kg = 0;                    ///< Total mounted mass in kg.
+    std::array<float, 3> com_m{};         ///< Center of mass in flange coordinates, m.
+    std::array<float, 3> tcp_m{};         ///< TCP origin in flange coordinates, m.
+    std::array<float, 3> rpy_rad{};       ///< Roll, pitch, yaw in rad. Rotation is Rz Ry Rx.
+    bool active = false;                  ///< This exact revision is in use.
+    bool flash_pending = false;           ///< The library has changes waiting for all drives to be disabled.
+    bool flash_failed = false;            ///< The last library write failed and is still pending.
+
+    /// [Non-blocking] TCP pose relative to the flange, in the SDK's 12-value format.
+    Pose tcp_location() const;
+    /// [Non-blocking] Compose a base-to-flange pose with this tool's TCP transform.
+    Pose to_tcp(const Pose& flange) const;
+    /// [Non-blocking] Convert a base-to-TCP target to a flange target for a flange IK solver.
+    Pose to_flange(const Pose& tcp) const;
+};
+
 /**
  * @brief An RT_CARTESIAN command. Sent with Robot::servep().
  *
@@ -729,8 +753,8 @@ public:
      * Use it to continue after a stop, whatever caused it: stop(), a lost
      * stream once the link is back, a failed move or a supervisor. The mode is
      * SafetyState::stop_mode, entered from where the arm stopped as
-     * switch_mode() does: RT modes stream from hold_command(), NRT modes get a
-     * new movej/movep session holding there. A stop that happened in IDLE is
+     * switch_mode() does. Restart joint streams from hold_command() and TCP
+     * streams from cartesian_hold(). NRT modes get a new hold session. A stop in IDLE is
      * only acknowledged.
      *
      * It waits for the brake to end and the arm to settle, and refuses a
@@ -778,9 +802,9 @@ public:
      * still; to change modes, go back through IDLE with stop() or
      * `switch_mode(Mode::Idle)`.
      *
-     * RT modes: the caller then streams servej() or servep() starting from
-     * hold_command(). NRT modes: the SDK starts the movej/movep session, holding
-     * the current command, and keeps it alive until the mode changes.
+     * Start servej() at hold_command() and servep() at cartesian_hold().
+     * NRT modes start a hold session. PC Cartesian modes require a known
+     * tool frame. Tool discovery failure or a changed TCP blocks entry.
      *
      * While another program on this PC stopped sending less than 0.5 s ago, or a
      * stopped local mode is still handing its gains back, the controller answers
@@ -788,7 +812,7 @@ public:
      * all (outcome unknown), the SDK asks for a controlled stop.
      * @pre IDLE, the arm enabled, every joint below 0.05 rad/s.
      * @post hold_command() holds what the arm holds now.
-     * @see stop(), resume(), hold_command()
+     * @see stop(), resume(), hold_command(), cartesian_hold()
      * @param mode The mode to enter.
      * @param[out] error Why it failed.
      */
@@ -796,10 +820,8 @@ public:
     /**
      * @brief [Non-blocking] The hold command read when the mode was entered.
      *
-     * Joint frame, rad; J8 only when enabled. Under gravity the measured
-     * position sits below this command (MIT holds by stiffness), so start an RT
-     * stream or a first move here, not at `state().joints.position`, or the arm
-     * drops by that sag.
+     * Joint frame, rad. J8 is included when enabled. Start RT joint streams
+     * here to account for gravity sag. Cartesian streams use cartesian_hold().
      * @see switch_mode(), read_hold_command()
      */
     std::array<float, 8> hold_command() const;
@@ -857,10 +879,10 @@ public:
      * without a command the controller makes a controlled stop. The controller
      * moves the tool toward the pose along a straight line within the limits
      * and solves the IK at 1 kHz, so the targets may be sparser than in
-     * RT_JOINT. Begin at the pose forward() gives for hold_command().
+     * RT_JOINT. Begin at cartesian_hold(), which includes the active TCP.
      * @pre RT_CARTESIAN with the arm enabled.
      * @warning 100 ms without a command: the controller stops the arm.
-     * @see servej(), forward()
+     * @see servej(), cartesian_hold()
      * @param command Target pose, limits and gains.
      * @param[out] error Why it failed.
      */
@@ -935,9 +957,9 @@ public:
      *
      * Like movej() but in Cartesian space: the tool follows a straight line
      * within the Cartesian limits. Call it after `switch_mode(Mode::NrtCartesian)`.
-     * forward() gives the current pose to start from.
+     * Use cartesian_hold() for an offset from the mode entry pose.
      * @pre NRT_CARTESIAN with the arm enabled and still.
-     * @see movej(), submit_movep(), forward()
+     * @see movej(), submit_movep(), cartesian_hold()
      * @param pose Target tool pose.
      * @param options Limits, tolerance and gains.
      * @param[out] error Why it failed.
@@ -1104,13 +1126,23 @@ public:
     /**
      * @brief [Non-blocking] Forward kinematics of the H7C arm, computed locally.
      *
-     * Turns joint angles into the tool pose, the same model the controller
-     * uses. Use it to get the current pose for movep() or servep() from
-     * hold_command() or `state().joints.position`. Needs no connection.
+     * Always returns the bare flange. Use forward_tcp() with a tool snapshot
+     * or cartesian_hold() for the starting pose of a Cartesian mode.
      * @param joints J1–J7, rad.
-     * @return The tool pose.
+     * @return The flange pose in the base frame.
      */
     static Pose forward(const std::array<float, 7>& joints);
+    /// [Non-blocking] Compute the base-to-TCP pose for J1–J7 (rad) and an explicit tool.
+    static Pose forward_tcp(const std::array<float, 7>& joints, const ToolParams& tool);
+    /**
+     * @brief [Non-blocking] Get the initial TCP target latched by switch_mode().
+     * The returned pose stays fixed throughout this Cartesian session.
+     * It is invalidated on exit or disconnect. No network request is sent.
+     * @param[out] pose TCP pose in the base frame at mode entry.
+     * @param[out] error Why there is no valid Cartesian session.
+     * @param[out] tool Optional copy of the same applied tool snapshot.
+     */
+    bool cartesian_hold(Pose& pose, std::string& error, ToolParams* tool = nullptr) const;
     ///@}
 
     /**
@@ -1270,11 +1302,69 @@ public:
     ///@}
 
 private:
+    friend class Tool;
+    bool connect_impl(std::string& error, bool tools_only);
+    bool read_tools(InfrabotToolReply& reply, std::string& error) const;
+    bool tool_command(InfrabotToolCommand request, InfrabotToolResult& reply, std::string& error) const;
     /* switch_mode(); reply_status: the MCU's DMAR status, or
      * INFRABOT_REPLY_BUSY when the arm is not still yet (try again). */
     bool enter_mode(Mode mode, std::string& error, uint8_t* reply_status);
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+/** @brief Tool library on one connected robot.
+ * Each call queries a fresh snapshot on firmware with INFRABOT_CAP_TOOL.
+ * Fixed-flange releases v0.1.0–v0.1.2 and v0.2.0 return Flange locally.
+ * Firmware v0.3.0 cannot report its active TCP and is rejected.
+ * Library edits require INFRABOT_CAP_TOOL_CONTROL. Close the LCD
+ * tool editor first. Keep the Robot alive for the life of this object.
+ * Edits change the RAM library. Only switch_tool() activates a revision.
+ * Flash writes wait for all drives to be disabled. Inspect flash_pending
+ * and flash_failed on the returned record before powering off.
+ */
+class Tool {
+public:
+    /// [Non-blocking] Share the Robot connection, without opening another telemetry receiver.
+    explicit Tool(const Robot& robot) : robot_(robot) {}
+    /**
+     * @brief [Blocking] Inspect the applied tool without registering for telemetry.
+     * For a standalone inspector or a planning launch. Sends only the firmware
+     * handshake and tool query, with no heartbeat or drive command.
+     * @param address Controller IPv4 address.
+     * @param[out] out Applied tool on success.
+     * @param[out] error Why the query failed.
+     * @param command_port Controller command port.
+     * @param telemetry_port Expected source port of the handshake reply.
+     */
+    static bool read_active(const std::string& address, ToolParams& out, std::string& error,
+                            uint16_t command_port = INFRABOT_COMMAND_PORT,
+                            uint16_t telemetry_port = INFRABOT_TELEMETRY_PORT);
+    /// [Blocking] Read the name of the applied revision, including Flange.
+    bool name(std::string& out, std::string& error) const;
+    /// [Blocking] Read the applied revision, even if a different revision is already saved.
+    bool params(ToolParams& out, std::string& error) const;
+    /// [Blocking] Read the saved profile by exact name, including Flange. Drafts are private to the LCD.
+    bool params(const std::string& name, ToolParams& out, std::string& error) const;
+    /// [Blocking] List Flange and the saved tool names in slot order.
+    bool list(std::vector<std::string>& names, std::string& error) const;
+    /// [Blocking] Check for a saved name. A communication failure is reported separately.
+    bool exist(const std::string& name, bool& found, std::string& error) const;
+    /// [Blocking] Add a saved tool. The controller chooses its slot. The active tool stays unchanged.
+    bool add(const std::string& name, const ToolParams& params, ToolParams& saved, std::string& error) const;
+    /// [Blocking] Replace all geometry fields. A supplied source revision must still match the saved tool.
+    bool update(const std::string& name, const ToolParams& params, ToolParams& saved, std::string& error) const;
+    /// [Blocking] Rename a saved tool while preserving its geometry. Does not switch revisions.
+    bool rename(const std::string& name, const std::string& new_name, ToolParams& saved, std::string& error) const;
+    /// [Blocking] Delete an inactive tool. Returns the applied tool and library flash flags.
+    bool remove(const std::string& name, ToolParams& applied, std::string& error) const;
+    /// [Blocking] Apply a saved revision or Flange while disabled or holding still in IDLE.
+    bool switch_tool(const std::string& name, ToolParams& applied, std::string& error) const;
+private:
+    bool edit(uint8_t op, const std::string& name, const std::string& new_name,
+              const ToolParams* params, ToolParams& out, std::string& error) const;
+    bool snapshot(InfrabotToolReply& reply, std::string& error) const;
+    const Robot& robot_;
 };
 
 /// [Non-blocking] Name of a mode for display, e.g. "RT_JOINT".

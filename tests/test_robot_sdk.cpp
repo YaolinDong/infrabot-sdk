@@ -83,7 +83,7 @@ static void test_info_handshake() {
     board.protocol_major = 2;
     const auto heartbeats = board.heartbeat_count.load();
     assert(!robot.connect(error) && !robot.connected() && !robot.info().received);
-    assert(error.find("2.17") != std::string::npos && error.find("1.1") != std::string::npos);
+    assert(error.find("2.17") != std::string::npos && error.find("1.2") != std::string::npos);
     assert(board.heartbeat_count == heartbeats);
     board.protocol_major = 1;
     board.stale_info = true;
@@ -214,8 +214,199 @@ static void test_control_handover() {
     assert(robot.stop(error));
 }
 
+static void test_cartesian_tool_resume() {
+    FakeMcu board;
+    board.supports_cartesian = true;
+    board.telemetry_v3 = true;
+    board.set_test_tool(.1f, .2f);
+    Robot robot("127.0.0.2", board.command_port, board.telemetry_port);
+    std::string error;
+    assert(robot.connect(error));
+    wait_for([&] { return robot.state().telemetry_version == 3; }, "tool resume telemetry");
+    assert(robot.set_motor_profile(MotorProfile::Mit,error) && robot.servo_on(MotorGroup::Arm,error));
+    assert(robot.switch_mode(Mode::NrtCartesian,error));
+    wait_for([&] { return robot.motion().can_execute; }, "tool resume initial hold");
+    const auto original_key = board.last_tool_key.load();
+    assert(robot.stop(error));
+    assert(robot.state().safety.stop_mode == Mode::NrtCartesian);
+    board.set_test_tool(-.07f, -.5f);
+    Mode resumed;
+    assert(robot.resume(error, &resumed) && resumed == Mode::NrtCartesian);
+    wait_for([&] { return robot.motion().can_execute; }, "tool resume new hold");
+    infrabot::Pose hold;
+    infrabot::ToolParams tool;
+    assert(robot.cartesian_hold(hold,error,&tool));
+    assert(board.last_tool_key != original_key && near(tool.tcp_m[2],-.07f) && near(tool.rpy_rad[2],-.5f));
+    const auto first = board.last_request();
+    assert(first.motion_id == 1);
+    for (int i=0;i<12;++i) assert(near(hold[i],first.command.cartesian.pose[i],1.e-6f));
+    assert(robot.switch_mode(Mode::Idle,error));
+    const auto moves = board.motion_count.load();
+    board.supports_hold_query = false;
+    assert(!robot.switch_mode(Mode::NrtCartesian,error));
+    wait_for([&] { return robot.state().mode == Mode::Idle; }, "stop after missing hold");
+    assert(!robot.cartesian_hold(hold,error) && board.motion_count == moves);
+    assert(!board.disable_count && board.enabled_mask == 0x7f);
+}
+
+static void test_tool_frames() {
+    FakeMcu board;
+    board.supports_cartesian = true;
+    board.hold_offset_mrad = 25;
+    Robot robot("127.0.0.2", board.command_port, board.telemetry_port);
+    infrabot::Tool tools(robot);
+    infrabot::ToolParams p;
+    std::string error, name;
+    assert(!tools.params(p, error));
+    assert(robot.connect(error));
+    wait_for([&]{return robot.state().telemetry_age_ms < 50;}, "tool telemetry");
+    assert(tools.params(p, error) && p.name == "Flange" && p.active && p.id == 8);
+    board.set_test_tool();
+    const auto sequence = robot.state().joints.sequence;
+    assert(infrabot::Tool::read_active("127.0.0.2", p, error, board.command_port, board.telemetry_port));
+    assert(p.name=="Gripper 4310" && board.telemetry_registrations==1);
+    wait_for([&] { return robot.state().joints.sequence > sequence+3; }, "telemetry still routed");
+    board.tool_drop_replies = 1;
+    assert(tools.name(name, error) && name == "Gripper 4310");
+    std::vector<std::string> names;
+    assert(tools.list(names, error) && (names == std::vector<std::string>{"Flange", "Gripper 4310", "Probe"}));
+    bool exists;
+    assert(tools.exist("Probe", exists, error) && exists);
+    assert(tools.exist("Missing", exists, error) && !exists);
+    assert(!tools.params("Missing", p, error));
+    assert(tools.params("Probe", p, error) && !p.active && p.id == 5 && near(p.mass_kg, .123f));
+    assert(tools.params(p, error) && p.id == 2 && p.active && p.revision == 3 && p.flash_pending);
+    assert(near(p.com_m[2], -.0095f) && near(p.tcp_m[2], .1f) && near(p.rpy_rad[2], 1.57079633f));
+    assert(!board.mode_requests && !board.enabled && !board.motion_count && !board.cartesian_count);
+    // A saved revision can differ from the record applied at this slot.
+    InfrabotToolReply r{};
+    r.active_id = 1;
+    r.applied = {"Tip", 2, .4f, {}, {.02f, -.03f, .05f}, {.2f, -.3f, .4f}};
+    r.saved[1] = r.applied;
+    r.saved[1].revision = 3;
+    r.saved[1].mass_kg = .6f;
+    r.flags = INFRABOT_TOOL_PENDING | INFRABOT_TOOL_FLASH_FAILED;
+    board.set_tools(r);
+    assert(tools.params("Tip", p, error) && !p.active && p.revision == 3 && near(p.mass_kg, .6f));
+    assert(tools.params(p, error) && p.active && p.revision == 2 && near(p.mass_kg, .4f) && p.flash_failed);
+    // Compare with an independent composition, including the flange rotation.
+    const std::array<float, 7> q{0,.7f,0,.8f,0,0,0};
+    const auto flange = Robot::forward(q), tcp = Robot::forward_tcp(q, p), back = p.to_flange(tcp);
+    for (int i = 0; i < 12; ++i) assert(near(back[i], flange[i], 1e-6f));
+    for (int i = 0; i < 3; ++i)
+        assert(near(tcp[i], flange[i] + .02f*flange[3+3*i] - .03f*flange[4+3*i] + .05f*flange[5+3*i], 1e-6f));
+    for (auto flag : {&board.corrupt_tool, &board.stale_tool, &board.wrong_tool_port, &board.invalid_tool}) {
+        *flag = true;
+        assert(!tools.params(p, error) && !error.empty());
+        *flag = false;
+    }
+    assert(robot.set_motor_profile(MotorProfile::Mit, error) && robot.servo_on(MotorGroup::Arm, error));
+    infrabot::Pose target;
+    assert(!robot.cartesian_hold(target, error));
+    board.tool_drop_replies = 3;
+    assert(!robot.switch_mode(Mode::NrtCartesian, error) && !board.mode_requests && !board.motion_count);
+    board.reject_tool_key = true;
+    assert(!robot.switch_mode(Mode::RtCartesian, error) && !board.cartesian_count && !board.motion_count);
+    assert(board.mode == INFRABOT_CONTROL_IDLE);
+    board.reject_tool_key = false;
+    board.set_test_tool();
+    assert(robot.switch_mode(Mode::NrtCartesian, error));
+    wait_for([&]{return robot.motion().can_execute;}, "nonzero TCP hold");
+    const auto first = board.last_request();
+    assert(first.op == INFRABOT_MOVE_OP_MOVEP && first.motion_id == 1 && board.last_tool_key);
+    assert(robot.cartesian_hold(target, error, &p) && p.name == "Gripper 4310");
+    std::array<float,7> held;
+    held.fill(.175f);
+    const auto bare = Robot::forward(held);
+    for (int i = 0; i < 3; ++i) {
+        assert(near(target[i], bare[i] + .1f*bare[5+3*i], 1e-6f));
+        assert(near(target[3+3*i], bare[4+3*i], 1e-6f));
+        assert(near(target[4+3*i], -bare[3+3*i], 1e-6f));
+    }
+    for (int i = 0; i < 12; ++i) assert(near(first.command.cartesian.pose[i], target[i], 1e-6f));
+    assert(robot.stop(error));
+    wait_for([&]{return robot.state().mode == Mode::Idle;}, "IDLE after tool hold");
+    assert(!robot.cartesian_hold(target, error));
+    board.set_test_tool(0.f, .4f);
+    assert(robot.switch_mode(Mode::RtCartesian, error));
+    assert(robot.cartesian_hold(target, error, &p) && near(p.rpy_rad[2], .4f));
+    infrabot::CartesianCommand c;
+    c.pose = target;
+    assert(robot.servep(c, error));
+    wait_for([&]{return board.cartesian_count > 0;}, "tool RT packet");
+    assert(board.first_cartesian_pose() == target);
+    assert(robot.stop(error));
+    robot.disconnect();
+    assert(!robot.cartesian_hold(target, error) && !tools.params(p, error));
+
+    // 0.3.0 supports tools but cannot report them. Never substitute a flange.
+    board.supports_tools = false;
+    board.protocol_minor = 1;
+    const unsigned sent = board.tool_requests;
+    assert(robot.connect(error));
+    wait_for([&]{return robot.state().telemetry_age_ms < 50;}, "reconnect telemetry");
+    const auto switches = board.mode_requests.load();
+    assert(!tools.params(p, error) && error.find("INFRABOT_CAP_TOOL") != std::string::npos);
+    assert(!robot.switch_mode(Mode::NrtCartesian, error) && error.find("TCP") != std::string::npos);
+    assert(!robot.switch_mode(Mode::RtCartesian, error));
+    infrabot::MaintenanceRequest raw;
+    raw.command = INFRABOT_CMD_SET_CONTROL_MODE;
+    raw.mode = INFRABOT_CONTROL_RT_CARTESIAN;
+    uint32_t seq;
+    InfrabotMaintenanceReply reply;
+    assert(!robot.send_maintenance(raw, seq, error) && !robot.maintenance(raw, reply, 100, error));
+    assert(board.mode_requests == switches && board.tool_requests == sent);
+    assert(robot.switch_mode(Mode::RtJoint, error));
+}
+
+static void test_tool_control() {
+    FakeMcu board;
+    board.supports_cartesian = true;
+    board.calibrate_for_test();
+    Robot robot("127.0.0.2", board.command_port, board.telemetry_port);
+    std::string error;
+    assert(robot.connect(error));
+    infrabot::Tool tools(robot);
+    infrabot::ToolParams p, saved, active;
+    p.mass_kg = .61f;
+    p.com_m[1] = -.05f;
+    p.tcp_m[2] = .135f;
+    board.drop_tool_results = 1;
+    assert(tools.add("Hand", p, saved, error) && saved.revision == 1 && board.tool_commits == 1);
+    assert(!tools.add("Hand", p, saved, error));
+    assert(!tools.switch_tool("Missing", active, error));
+    assert(tools.switch_tool("Hand", active, error) && active.active);
+    p.rpy_rad[2] = .7f;
+    assert(tools.update("Hand", p, saved, error) && !saved.active);
+    assert(!tools.update("Hand", active, saved, error)); // stale r1
+    assert(tools.params(active, error) && active.revision == 1 && near(active.rpy_rad[2], 0));
+    assert(tools.rename("Hand", "Probe", saved, error) && saved.revision == 3);
+    assert(!tools.remove("Probe", active, error)); // active slot, old name
+    assert(tools.switch_tool("Probe", active, error) && near(active.rpy_rad[2], .7f));
+    assert(tools.update("Probe", active, saved, error) && saved.revision == 3 && saved.active);
+    assert(!board.enabled_mask && !board.motion_count);
+    assert(robot.set_motor_profile(MotorProfile::Mit, error) && robot.servo_on(MotorGroup::Arm, error));
+    p = active;
+    p.mass_kg = .62f;
+    p.com_m[2] = .07f;
+    assert(tools.update("Probe", p, saved, error) && saved.flash_pending);
+    assert(tools.params(active, error) && near(active.mass_kg, .61f));
+    assert(tools.switch_tool("Probe", active, error) && active.revision == 4);
+    assert(near(active.mass_kg, .62f) && near(active.com_m[2], .07f) && near(active.rpy_rad[2], .7f));
+    assert(!board.motion_count);
+    assert(robot.switch_mode(Mode::RtCartesian, error));
+    assert(!tools.switch_tool("Flange", active, error));
+    infrabot::Pose hold;
+    assert(robot.cartesian_hold(hold, error, &active) && active.name == "Probe" && active.revision == 4);
+    assert(robot.stop(error));
+    assert(tools.switch_tool("Flange", active, error) && active.active);
+    assert(tools.remove("Probe", active, error) && active.name == "Flange");
+}
 int main() {
     offline();
+    test_tool_control();
+    test_tool_frames();
+    test_cartesian_tool_resume();
     test_control_handover();
     test_info_handshake();
     test_parameters();

@@ -2,7 +2,11 @@
 
 Every example exists in C++ (`examples/cpp`, built with `-DINFRABOT_BUILD_EXAMPLES=ON`) and Python (`examples/python`). C++ takes the controller IP as the first argument; Python takes `--ip`. The default IP is `192.168.0.50`. `ctest` runs all of them on a loopback board (`python_examples_loopback`), except the C++ `07`, which needs the fixed log port of a real board.
 
-Read-only examples send no heartbeat and enable nothing. Every example still registers for telemetry when it connects, and the controller sends telemetry to one receiver: on the PC that controls the arm the newest registration wins, so do not run an example on that PC while another program there controls the arm, or that program loses its feedback. From a second PC the registration is refused while the arm is controlled; `08` reads and `09` still work, since they use the command port. The others enable J1–J7, end with a controlled stop and leave the arm enabled and holding in IDLE; disable it from the touchscreen or with `servo_off` when done. Before any of them, clear the workspace, support the arm and keep the hardware emergency stop at hand.
+Read-only examples send no heartbeat and enable nothing. Example 18 uses only the command port. The other examples that call `Robot.connect()` register for telemetry. Running one on the controlling PC can take feedback away from the existing program. Use a separate PC for monitoring or share the existing Robot object.
+
+Examples 12 and 13 check the active tool before enabling. They use `cartesian_hold()` for the initial TCP target. With firmware 0.3.0 the tool is unknown, so both examples stop before enabling. See [tool compatibility](api.md#tool-frames).
+
+Before a motion example, clear the workspace, support the arm and have the independent hardware emergency stop at hand. The arm examples finish in enabled IDLE hold. Disable the arm from the touchscreen or with `servo_off` when done.
 
 | # | Name | What it shows | Drives |
 | --- | --- | --- | --- |
@@ -23,6 +27,8 @@ Read-only examples send no heartbeat and enable nothing. Every example still reg
 | 15 | `stop_resume` | Controlled stop, then `resume()` | enables the arm, does not move |
 | 16 | `gripper` | Enable only J8, move it and back | **moves the gripper**, leaves it enabled |
 | 17 | `record` | 1 kHz telemetry, commands and events as CSV | read only |
+| 18 | `tool_info` | Read the active TCP, mass, center of mass and flash status without registering for telemetry | read only |
+| 19 | `tool_library` | List active and saved tools. Add, update, rename, switch or remove one tool | read only by default, writes require `--write` |
 
 Arguments beyond the IP (C++ positional, Python options):
 
@@ -36,6 +42,10 @@ Arguments beyond the IP (C++ positional, Python options):
 | 14 | `[IP [MODE SECONDS]]` | `--mode`, `--seconds` |
 | 16 | `[IP [POSITION SPEED FORCE]]` | `--position`, `--speed`, `--force` |
 | 17 | `[IP [DIRECTORY SECONDS]]` | `--directory`, `--seconds` |
+| 18 | `[IP]` | `--export FILE` creates a new tool profile JSON for ROS 2 |
+| 19 | `IP --write add NAME KG`, `update NAME KG`, `rename NAME NEW`, `switch NAME`, `remove NAME` | `--write` with one of `--add`, `--update`, `--rename`, `--switch` or `--remove`. Geometry uses `--mass-kg`, `--com-m`, `--tcp-m`, `--rpy-rad` |
+
+Example 19 leaves drive power unchanged. Close the LCD editor before [editing or switching tools](api.md#tool-management). Run calibration on the controller screen.
 
 `14` modes: `gravity-free`, `gravity-lock`, `joint-impedance`, `cartesian-impedance` (default), `joint-admittance`, `cartesian-admittance`. The admittance modes start only with every joint at least 0.03 rad inside its limit. J2 and J4 have their lower limit at 0, so in the usual folded pose raise them first, for example with `11` (`--joint 2 --delta 0.1`).
 

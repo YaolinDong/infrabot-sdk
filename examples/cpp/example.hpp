@@ -25,17 +25,22 @@ inline uint16_t port(const char* name, uint16_t fallback) {
 
 // Examples take an optional controller IP. STOP returns an enabled arm to hold.
 template <class Action>
-int connected(int argc, char** argv, bool enable_arm, Action action) {
+int connected(int argc, char** argv, bool enable_arm, Action action, bool verify_tcp = false) {
     infrabot::Robot robot(argc > 1 ? argv[1] : "192.168.0.50",
                           port("INFRABOT_EXAMPLE_COMMAND_PORT", INFRABOT_COMMAND_PORT),
                           port("INFRABOT_EXAMPLE_TELEMETRY_PORT", INFRABOT_TELEMETRY_PORT));
     // A read-only session sends no heartbeat, so it never looks like the controlling PC.
-    robot.set_heartbeat(enable_arm);
+    robot.set_heartbeat(enable_arm && !verify_tcp);
     std::string error;
     bool enabled = false;
     try {
         check(robot.connect(error), error);
         if (!robot.info().received) throw std::runtime_error("Controller did not reply");
+        if (verify_tcp) {
+            infrabot::ToolParams tool;
+            check(infrabot::Tool(robot).params(tool, error), error);
+            std::cout << "Active tool: " << tool.name << " r" << tool.revision << '\n';
+        }
         if (enable_arm) {
             // DMIO can arrive before the first DMTL. Match the SDK's 100 ms freshness check.
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);

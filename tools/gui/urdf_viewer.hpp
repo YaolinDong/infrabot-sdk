@@ -24,6 +24,9 @@ class UrdfViewerWidget final : public QOpenGLWidget {
   QString lastError() const { return last_error_; }
 
   void setJointValues(const std::array<double, 7>& q);
+  // Flange-relative TCP transform (xyz, row-major R) and center of mass.
+  void setToolFrame(const std::array<float,12>& tcp, const std::array<float,3>& com, bool show_com);
+  void clearToolFrame();
   std::array<double, 7> jointValues() const { return q_; }
   void resetView();
   // The view resetView() returns to, applied at once: camera azimuth about
@@ -49,6 +52,9 @@ class UrdfViewerWidget final : public QOpenGLWidget {
   QString urdf_path_;
   QString last_error_;
   std::array<double, 7> q_{};
+  std::array<float,12> tcp_{};
+  std::array<float,3> com_{};
+  bool show_tcp_ = false, show_com_ = false;
 };
 
 }  // namespace infrabot_ik

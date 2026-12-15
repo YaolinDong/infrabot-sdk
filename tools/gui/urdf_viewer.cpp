@@ -337,6 +337,22 @@ void UrdfViewerWidget::setJointValues(const std::array<double, 7>& q) {
   update();
 }
 
+void UrdfViewerWidget::setToolFrame(const std::array<float,12>& tcp, const std::array<float,3>& com,
+                                    bool show_com) {
+  if (show_tcp_ && tcp == tcp_ && com == com_ && show_com == show_com_) return;
+  tcp_ = tcp;
+  com_ = com;
+  show_com_ = show_com;
+  show_tcp_ = true;
+  update();
+}
+
+void UrdfViewerWidget::clearToolFrame() {
+  if (!show_tcp_) return;
+  show_tcp_ = show_com_ = false;
+  update();
+}
+
 void UrdfViewerWidget::resetView() {
   impl_->yaw = impl_->home_yaw;
   impl_->pitch = impl_->home_pitch;
@@ -445,6 +461,37 @@ void UrdfViewerWidget::paintGL() {
     impl_->gl->glCallList(visual.mesh->display_list);
     impl_->gl->glPopMatrix();
   }
+  if (!show_tcp_ || !impl_->link_poses.contains(QStringLiteral("Link_flange"))) return;
+  const QMatrix4x4 flange = impl_->link_poses.value(QStringLiteral("Link_flange"));
+  // The center of mass is expressed in flange axes, independently of TCP orientation.
+  auto *gl = impl_->gl;
+  gl->glPushMatrix();
+  gl->glMultMatrixf(flange.constData());
+  gl->glDisable(GL_LIGHTING);
+  gl->glDisable(GL_DEPTH_TEST);
+  gl->glLineWidth(2.5f);
+  gl->glBegin(GL_LINES);
+  gl->glColor3f(0.65f,0.73f,0.81f);
+  gl->glVertex3f(0,0,0);
+  gl->glVertex3f(tcp_[0],tcp_[1],tcp_[2]);
+  for (int i=0; i<3; ++i) {
+    gl->glColor3f(i==0 ? 1.f : .18f, i==1 ? 1.f : .32f, i==2 ? 1.f : .23f);
+    gl->glVertex3f(tcp_[0],tcp_[1],tcp_[2]);
+    gl->glVertex3f(tcp_[0]+.065f*tcp_[3+i], tcp_[1]+.065f*tcp_[6+i], tcp_[2]+.065f*tcp_[9+i]);
+  }
+  gl->glEnd();
+  if (show_com_) {
+    gl->glPointSize(9.f);
+    gl->glBegin(GL_POINTS);
+    gl->glColor3f(1.f,.78f,.10f);
+    gl->glVertex3f(com_[0],com_[1],com_[2]);
+    gl->glEnd();
+    gl->glPointSize(1.f);
+  }
+  gl->glLineWidth(1.f);
+  gl->glEnable(GL_DEPTH_TEST);
+  gl->glEnable(GL_LIGHTING);
+  gl->glPopMatrix();
 }
 
 void UrdfViewerWidget::mousePressEvent(QMouseEvent* event) {

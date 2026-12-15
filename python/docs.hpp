@@ -60,7 +60,39 @@ Robot(address="192.168.0.50", command_port=5001, telemetry_port=5000) creates th
 client; connect() opens the sockets. It runs a receive thread and a 1 kHz service
 thread (heartbeat, NRT session, native joint stream). Calls release the GIL.
 A call that fails raises RuntimeError with the reason, in Chinese.)doc";
+inline constexpr const char *Tool = "Tool library on the connected Robot. Library edits require CAP_TOOL_CONTROL. Close the LCD tool editor first.";
+inline constexpr const char *ToolParams = "Tool geometry relative to the flange. Assign whole vectors to edit a local copy. Metadata is read-only.";
+namespace tool {
+inline constexpr const char *read_active = "[Blocking] Read the applied ToolParams from an IPv4 address without registering for telemetry or sending a heartbeat.";
+inline constexpr const char *init = "[Non-blocking] Share the connection and keep the Robot alive.";
+inline constexpr const char *name = "[Blocking] Name of the active tool, including Flange.";
+inline constexpr const char *list = "[Blocking] Flange and the saved tool names in slot order.";
+inline constexpr const char *exist = "[Blocking] Check for an exact saved name. Raises RuntimeError on a communication error.";
+inline constexpr const char *params = "[Blocking] Read the applied revision as ToolParams. Firmware 0.3.0 cannot report the TCP and raises RuntimeError.";
+inline constexpr const char *named = "[Blocking] Get the saved revision by name. It may differ from the applied revision. Drafts are private to the LCD.";
+inline constexpr const char *add = "[Blocking] Add a tool in a free slot and return its saved revision. Does not activate it.";
+inline constexpr const char *update = "[Blocking] Replace all geometry and return the saved revision. A nonzero source revision must match. Call switch() separately to apply.";
+inline constexpr const char *rename = "[Blocking] Rename a tool and return the saved revision. Keeps its geometry.";
+inline constexpr const char *remove = "[Blocking] Remove an inactive tool and return the applied tool with library flash flags.";
+inline constexpr const char *activate = "[Blocking] Apply a saved revision or Flange while disabled or stationary in IDLE. Check flash_pending and flash_failed before power-off.";
+}
 namespace field {
+namespace ToolParams {
+inline constexpr const char *init = "[Non-blocking] Build a local tool in kg, m and rad. Unspecified fields start at zero.";
+inline constexpr const char *name = "Tool name, or Flange for the bare arm.";
+inline constexpr const char *id = "Library slot 0 to 7, or 8 for Flange.";
+inline constexpr const char *revision = "Revision of this record.";
+inline constexpr const char *mass_kg = "Total mounted mass in kg.";
+inline constexpr const char *com_m = "Center of mass in flange coordinates, m.";
+inline constexpr const char *tcp_m = "TCP origin in flange coordinates, m.";
+inline constexpr const char *rpy_rad = "Roll, pitch and yaw in rad. Rotation is Rz Ry Rx.";
+inline constexpr const char *active = "Whether this exact revision is in use.";
+inline constexpr const char *flash_pending = "Library changes are waiting for a flash write.";
+inline constexpr const char *flash_failed = "A library write failed and is still pending.";
+inline constexpr const char *tcp_location = "Flange-to-TCP pose as xyz in m followed by a row-major rotation matrix.";
+inline constexpr const char *to_tcp = "[Non-blocking] Transform a base-to-flange pose to a base-to-TCP pose.";
+inline constexpr const char *to_flange = "[Non-blocking] Transform a base-to-TCP pose to a flange IK target.";
+}
 namespace RobotInfo {
 inline constexpr const char *received = R"doc(A DMIO answer arrived (firmware with DMIF).)doc";
 inline constexpr const char *firmware = R"doc(Firmware build string, e.g. "v0.2.0"; empty for V1-only firmware.)doc";
@@ -364,8 +396,8 @@ inline constexpr const char *servo_off = R"doc([Blocking, 2 s] Disables a group 
 inline constexpr const char *stop = R"doc([Blocking, 2 s] Controlled stop in any mode: the controller brakes the arm to rest and holds it enabled in IDLE. wait=False sends the request and returns. resume() continues the interrupted mode.)doc";
 inline constexpr const char *resume = R"doc([Blocking, 3 s] Re-enters the mode a controlled stop interrupted, from where the arm stopped, and returns that Mode. A stop that happened in IDLE is only acknowledged. Refuses a disabled or faulted arm drive.)doc";
 inline constexpr const char *clear_fault = R"doc([Blocking, timeout_ms] Clears the disabled drives that report a fault and waits until none does. An enabled faulted drive needs servo_off() first.)doc";
-inline constexpr const char *switch_mode = R"doc([Blocking, 2 s] Switches the control mode. A mode other than IDLE is entered from IDLE with the arm enabled and still. RT modes: then stream servej()/servep() starting from hold_command(). NRT modes: the SDK starts the movej/movep session. Retries for up to 1 s while the controller is still handing control over.)doc";
-inline constexpr const char *hold_command = R"doc([Non-blocking] The hold command read when the mode was entered (joint frame, rad, 8 values). RT streams should start here.)doc";
+inline constexpr const char *switch_mode = "[Blocking] Enter a mode from IDLE with the arm enabled and still. Start servej() from hold_command() and servep() from cartesian_hold(). NRT modes start a hold session. An unknown TCP blocks PC Cartesian modes.";
+inline constexpr const char *hold_command = "[Non-blocking] Joint hold reference at mode entry, 8 values in rad. Cartesian streams use cartesian_hold().";
 inline constexpr const char *read_hold_command = R"doc([Blocking, 0.5 s] Reads the hold command of the enabled drives now.)doc";
 inline constexpr const char *servej = R"doc([RT] Sends one RT_JOINT command (JointCommand). While the native joint stream runs, publishes the command to it instead.)doc";
 inline constexpr const char *servep = R"doc([RT] Sends one RT_CARTESIAN command (CartesianCommand).)doc";
@@ -391,7 +423,9 @@ inline constexpr const char *stop_serial_log = R"doc([Blocking] Joins the serial
 inline constexpr const char *serial_log = R"doc([Non-blocking] Progress of the serial log (SerialLogStats).)doc";
 inline constexpr const char *log_directory = R"doc([Non-blocking] Default SDK log directory: $INFRABOT_LOG_DIR, else $XDG_STATE_HOME/infrabot/log, else ~/.local/state/infrabot/log.)doc";
 inline constexpr const char *download_mcu_log = R"doc([Blocking, a few s] Downloads the controller's run log into two new files and returns a McuLogResult. Needs no connect(). The board refuses while an RT stream runs.)doc";
-inline constexpr const char *forward = R"doc([Non-blocking] Forward kinematics of the H7C arm: J1–J7 in rad to a tool pose (12 values).)doc";
+inline constexpr const char *forward = "[Non-blocking] Bare flange pose for J1–J7 in rad, computed offline.";
+inline constexpr const char *forward_tcp = "[Non-blocking] TCP pose for J1–J7 in rad and a ToolParams snapshot.";
+inline constexpr const char *cartesian_hold = "[Non-blocking] Base-to-TCP pose latched at Cartesian mode entry. Start servep or relative movep targets here.";
 inline constexpr const char *request_feedback = R"doc([Blocking, 1.5 s] Maintenance: asks drive `motor` (0–7) for a feedback frame.)doc";
 inline constexpr const char *get_state = R"doc([Blocking, 1.5 s] Maintenance: checks a drive's feedback freshness.)doc";
 inline constexpr const char *get_register = R"doc([Blocking, 1.5 s] Maintenance: get_register(motor, register_id, value_type) returns the raw register bits. value_type is REGISTER_U32 or REGISTER_F32 and must match the register.)doc";

@@ -40,6 +40,7 @@ docs/reference/mainpage.zh.md
 docs/reference/pysource.py
 docs/reference/text.py
 docs/reference/zh.json
+docs/tools.zh-CN.md
 docs/update-kit.md
 examples/cpp/01_connect_info.cpp
 examples/cpp/02_enable_hold.cpp
@@ -58,6 +59,8 @@ examples/cpp/14_compliance_modes.cpp
 examples/cpp/15_stop_resume.cpp
 examples/cpp/16_gripper.cpp
 examples/cpp/17_record.cpp
+examples/cpp/18_tool_info.cpp
+examples/cpp/19_tool_library.cpp
 examples/cpp/example.hpp
 examples/python/01_connect_info.py
 examples/python/02_enable_hold.py
@@ -76,6 +79,8 @@ examples/python/14_compliance_modes.py
 examples/python/15_stop_resume.py
 examples/python/16_gripper.py
 examples/python/17_record.py
+examples/python/18_tool_info.py
+examples/python/19_tool_library.py
 examples/python/example_common.py
 firmware/README.md
 firmware/release.pub
@@ -106,6 +111,7 @@ src/run_log.cpp
 src/run_log.hpp
 src/serial_log.cpp
 src/serial_log.hpp
+src/tool.cpp
 tests/bind_fake_mcu.cpp
 tests/fake_log_board.hpp
 tests/fake_mcu.hpp
@@ -124,6 +130,8 @@ tests/test_robot_sdk.cpp
 tests/test_run_log.cpp
 tests/test_serial_log.cpp
 tests/test_shared_protocol.py
+tests/test_tool_firmware.py
+tests/test_tool_frames.py
 tests/test_update_kit.py
 third_party/infrabot_ik/LICENSE
 third_party/infrabot_ik/README.md

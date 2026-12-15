@@ -46,16 +46,121 @@ class RobotBindingTests(unittest.TestCase):
 
     def test_protocol_negotiation(self):
         info = self.robot.info()
-        self.assertEqual((info.protocol_major, info.protocol_minor, info.firmware), (1, 1, "fixture-123"))
+        self.assertEqual((info.protocol_major, info.protocol_minor, info.firmware), (1, 2, "fixture-123"))
         self.robot.disconnect()
         self.board.protocol_major = 2
-        with self.assertRaisesRegex(RuntimeError, r"2\.1 firmware.*1\.1"):
+        with self.assertRaisesRegex(RuntimeError, r"2\.2 firmware.*1\.2"):
             self.robot.connect()
         self.assertFalse(self.robot.connected())
         self.board.v1_only = True
         self.robot.connect()
         info = self.robot.info()
         self.assertEqual((info.protocol_version, info.protocol_major, info.firmware), (1, 1, "unknown"))
+
+    def test_tool_library_and_tcp(self):
+        tools = n.Tool(self.robot)
+        self.assertTrue(self.robot.info().capabilities & n.CAP_TOOL)
+        self.assertEqual(tools.list(), ["Flange"])
+        self.board.set_test_tool()
+        active = n.Tool.read_active("127.0.0.2", self.board.command_port, self.board.telemetry_port)
+        self.assertEqual(active.name, "Gripper 4310")
+        self.assertTrue(tools.exist("Probe"))
+        self.assertFalse(tools.exist("Missing"))
+        self.assertFalse(tools.params("Probe").active)
+        with self.assertRaises(RuntimeError):
+            tools.params("Missing")
+        p = tools.params()
+        self.assertEqual((tools.name(), p.id, p.revision), ("Gripper 4310", 2, 3))
+        self.assertTrue(p.active and p.flash_pending and not p.flash_failed)
+        self.assertAlmostEqual(p.mass_kg, .64)
+        self.assertAlmostEqual(p.tcp_location[2], .1)
+        self.assertAlmostEqual(p.tcp_location[4], -1)
+        self.assertAlmostEqual(p.com_m[1], -.0035)
+        q = [0, .7, 0, .8, 0, 0, 0]
+        bare, tcp = n.Robot.forward(q), n.Robot.forward_tcp(q, p)
+        self.assertAlmostEqual(math.dist(bare[:3], tcp[:3]), .1, places=6)
+        self.assertLess(math.dist(bare, p.to_flange(tcp)), 1e-6)
+        self.assertLess(math.dist(tcp, p.to_tcp(bare)), 1e-6)
+        with self.assertRaises(RuntimeError):
+            self.robot.cartesian_hold()
+        with self.assertRaises(AttributeError):
+            p.revision = 0
+        p.mass_kg = 0
+        self.assertAlmostEqual(tools.params().mass_kg, .64)
+        self.assertFalse(p.active)
+        self.assertEqual(self.board.enabled_mask, 0)
+        self.assertEqual(self.board.heartbeat_count, 0)
+
+    def test_tool_edits(self):
+        tools = n.Tool(self.robot)
+        self.assertTrue(self.robot.info().capabilities & n.CAP_TOOL_CONTROL)
+        p = n.ToolParams(mass_kg=.62, com_m=[0, 0, .07], tcp_m=[.02, 0, .14], rpy_rad=[0, .3, 0])
+        for name in ["", "Flange", "bad/", "a" * 14, "abc ", "foo\0bar"]:
+            with self.assertRaises(RuntimeError):
+                tools.add(name, p)
+        invalid = n.ToolParams(mass_kg=math.nan)
+        with self.assertRaises(RuntimeError):
+            tools.add("bad", invalid)
+        self.assertEqual(self.board.tool_commits, 0)
+        saved = tools.add("Hand", p)
+        self.assertFalse(saved.active)
+        self.assertEqual((saved.id, saved.revision), (0, 1))
+        self.assertEqual(tools.name(), "Flange")
+        current = tools.switch("Hand")
+        self.assertTrue(current.active)
+        self.assertEqual(current.tcp_m, p.tcp_m)
+        saved.tcp_m = [0, 0, .19]
+        saved = tools.update("Hand", saved)
+        self.assertFalse(saved.active)
+        self.assertEqual(saved.revision, 2)
+        self.assertEqual(tools.params().revision, 1)
+        with self.assertRaisesRegex(RuntimeError, "修订"):
+            tools.update("Hand", current)
+        self.assertEqual(tools.rename("Hand", "Probe").revision, 3)
+        self.assertFalse(tools.exist("Hand"))
+        self.assertEqual(tools.switch("Probe").tcp_m, saved.tcp_m)
+        with self.assertRaises(RuntimeError):
+            tools.remove("Probe")
+        self.assertTrue(tools.switch("Flange").active)
+        self.assertEqual(tools.remove("Probe").name, "Flange")
+        self.assertEqual(tools.list(), ["Flange"])
+        self.assertEqual(self.board.enabled_mask, 0)
+
+    def test_old_read_only_firmware(self):
+        self.robot.disconnect()
+        self.board.supports_tool_control = False
+        self.robot.connect()
+        tools = n.Tool(self.robot)
+        self.assertEqual(tools.name(), "Flange")
+        with self.assertRaisesRegex(RuntimeError, "CAP_TOOL_CONTROL"):
+            tools.add("Clamp", n.ToolParams())
+        self.assertEqual(self.board.tool_commits, 0)
+
+    def test_tool_api_is_management_only(self):
+        methods = {name for name in dir(n.Tool) if not name.startswith("_")}
+        self.assertEqual(methods, {"read_active", "list", "name", "exist", "params",
+                                   "add", "update", "rename", "remove", "switch"})
+        self.assertEqual({name for name in dir(n) if name.startswith("Tool")}, {"Tool", "ToolParams"})
+
+    def test_tool_geometry_with_enabled_hold(self):
+        tools = n.Tool(self.robot)
+        saved = tools.add("Hand", n.ToolParams(mass_kg=.53, tcp_m=[0, 0, .13]))
+        self.robot.set_motor_profile(n.MotorProfile.Mit)
+        self.robot.servo_on(n.MotorGroup.Arm)
+        saved.mass_kg = .62
+        saved.com_m = [.015, -.02, .07]
+        saved.tcp_m = [.025, -.018, .083]
+        saved.rpy_rad = [.3, -.4, .75]
+        updated = tools.update("Hand", saved)
+        self.assertTrue(updated.flash_pending)
+        self.assertEqual(tools.name(), "Flange")
+        active = tools.switch("Hand")
+        self.assertTrue(active.active)
+        self.assertEqual(active.revision, 2)
+        self.assertEqual((active.mass_kg, active.com_m, active.tcp_m, active.rpy_rad),
+                         (saved.mass_kg, saved.com_m, saved.tcp_m, saved.rpy_rad))
+        self.assertEqual(self.board.motion_count, 0)
+        self.assertEqual(self.board.enabled_mask, 0x7f)
 
     def test_read_only_and_timestamps(self):
         self.assertEqual(self.board.enabled_mask, 0)

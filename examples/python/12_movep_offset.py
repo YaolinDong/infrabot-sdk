@@ -22,9 +22,9 @@ def check(result):
 
 if __name__ == "__main__":
     args = arguments(extra=extra)
-    with connected(args, enable_arm=True) as robot:
+    with connected(args, enable_arm=True, verify_tcp=True) as robot:
         robot.switch_mode(infrabot.Mode.NrtCartesian)
-        start = infrabot.Robot.forward(robot.hold_command()[:7])
+        start = robot.cartesian_hold()
         target = list(start)
         target[2] += args.dz
         options = infrabot.CartesianMoveOptions()

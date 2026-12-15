@@ -98,6 +98,15 @@ int main(int argc, char **argv) {
         auto *profile_apply = widget<QPushButton>(window, "apply_motor_profile");
         auto *mode_apply = widget<QPushButton>(window, "apply_control_mode");
         wait_for([&] { return profile_apply->isEnabled(); }, "fresh telemetry");
+        auto *tool_label = widget<QLabel>(window, "active_tool_status");
+        wait_for([&] {return tool_label->text().contains("Flange");}, "initial bare flange");
+        board.set_test_tool();
+        wait_for([&] {
+            const auto text=tool_label->text();
+            return text.contains("Gripper 4310") && text.contains("640.0 g") &&
+                   text.contains("100.0") && text.contains("90.0") && text.contains("Flash");
+        }, "live TCP and mass refresh after pendant edit");
+        assert(!board.enabled && !board.mode_requests && !board.cartesian_count);
 #ifdef INFRABOT_HAS_ARM_VIEW
         // The 3D view loads the URDF and draws the measured joints (150 mrad).
         auto *arm_view = dynamic_cast<infrabot_ik::UrdfViewerWidget *>(widget<QWidget>(window, "arm_view"));
@@ -109,9 +118,15 @@ int main(int argc, char **argv) {
                 const auto joints = arm_view->jointValues();
                 return arm_view_status->text().startsWith(QStringLiteral("实测")) &&
                        arm_view_status->text().contains(QStringLiteral("末端")) &&
+                       arm_view_status->text().contains(QStringLiteral("Gripper 4310")) &&
+                       arm_view_status->text().contains(QStringLiteral("质心")) &&
                        std::all_of(joints.begin(), joints.end(), [](double q) { return std::fabs(q - 0.15) < 1e-9; });
             }, "all measured 3D joint angles and tool position");
             assert(arm_view->lastError().isEmpty());
+            if (qEnvironmentVariableIsSet("INFRABOT_TEST_TOOL_SCREENSHOT")) {
+                window.repaint();
+                assert(window.grab().save(qEnvironmentVariable("INFRABOT_TEST_TOOL_SCREENSHOT")));
+            }
             window.findChild<QTabWidget *>()->setCurrentIndex(0);
             assert(!arm_view->isVisible());
             window.findChild<QTabWidget *>()->setCurrentIndex(1);
@@ -122,6 +137,11 @@ int main(int argc, char **argv) {
         }
 #endif
         assert(!enable->isEnabled());
+        board.invalid_tool = true;
+        wait_for([&] {return tool_label->text().contains(QStringLiteral("工具未确认"));}, "invalid tool hidden");
+        assert(!tool_label->text().contains("Gripper"));
+        board.invalid_tool = false;
+        wait_for([&] {return tool_label->text().contains("Gripper 4310");}, "valid tool recovered");
         profile_apply->click();
         wait_for([&] { return enable->isEnabled(); }, "profile configured");
         target->setValue(.4); // This draft must NOT become the enabling hold target.
@@ -272,10 +292,11 @@ int main(int argc, char **argv) {
         controller.stop();
     }
     {
-        // GUI path: startup shows live FK, mode entry keeps it, dragging the
-        // X slider changes the streamed pose.
+        // TCP translation and rotation must be applied exactly once for
+        // startup FK, the initial stream, and the flange IK preview.
         FakeMcu board;
         board.supports_cartesian = true;
+        board.set_test_tool(.04f);
         MainWindow window(false);
         window.show();
         window.findChild<QTabWidget *>()->setCurrentIndex(1);
@@ -301,6 +322,14 @@ int main(int argc, char **argv) {
                               !widget<QPushButton>(window, "move_execute")->isVisible(); },
                  "movej rows hidden outside NRT Joint");
         const auto before = board.last_cartesian_pose();
+        std::array<float,7> joints{};
+        joints.fill(.15f);
+        const auto flange = infrabot::Robot::forward(joints);
+        for (int i=0; i<3; ++i) {
+            assert(std::fabs(before[i] - flange[i] - .04f*flange[5+3*i]) < 1e-5f);
+            assert(std::fabs(before[3+3*i] - flange[4+3*i]) < 1e-5f);
+            assert(std::fabs(before[4+3*i] + flange[3+3*i]) < 1e-5f);
+        }
         assert(std::fabs(before[0] * 1000.0 - x->value()) < 1.5);
         auto *slider = widget<QSlider>(window, "cartesian_slider_0");
         slider->setValue(slider->value() + 10);
@@ -385,6 +414,8 @@ int main(int argc, char **argv) {
         FakeMcu board;
         board.supports_cartesian = true;
         board.supports_hold_query = supported;
+        board.supports_tools = supported;
+        board.legacy_flange = !supported;
         board.hold_offset_mrad = 25;
         UdpController controller; std::string error;
         assert(controller.start("127.0.0.2", board.command_port, board.telemetry_port, error));

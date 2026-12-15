@@ -365,6 +365,11 @@ void sleep_until_ns(int64_t deadline_ns) {
  * 1 kHz RT stream thread, which hands each sample to the SDK. */
 class UdpController {
 public:
+    struct ToolState {
+        infrabot::ToolParams params;
+        bool valid = false;
+        std::string error;
+    };
     struct MotorView {
         int32_t position_mrad = 0, velocity_mrad_s = 0, torque_mNm = 0;
         uint8_t state = 0, temperature_mos = 0, temperature_coil = 0, flags = 0;
@@ -431,14 +436,24 @@ public:
         });
         if (!robot->connect(error)) {
             log_line("start failed: " + error);
+#ifdef UDP_CONTROL_GUI_TEST
+            std::fprintf(stderr, "Loopback %s:%d/%d: %s\n", ip.c_str(), command_port,
+                         telemetry_port, error.c_str());
+#endif
             return false;
         }
         const auto info = robot->info();
         log_line(std::string("SDK connected; DMIO ") + (info.received ? "received" : "missing") +
                  " caps=0x" + [&] { std::ostringstream s; s << std::hex << info.capabilities; return s.str(); }());
         robot_ = std::move(robot);
+        {
+            std::lock_guard<std::mutex> lock(tool_mutex_);
+            last_tool_ = ToolState{};
+        }
+        have_cartesian_draft_ = false;
         running_.store(true, std::memory_order_release);
         tx_thread_ = std::thread(&UdpController::tx_loop, this);
+        tool_thread_ = std::thread(&UdpController::tool_loop, this);
         log_line("start successful; SDK and RT stream worker running");
         return true;
     }
@@ -452,12 +467,29 @@ public:
         if (was_running) release();
         streaming_.store(false, std::memory_order_release);
         running_.store(false, std::memory_order_release);
+        tool_cv_.notify_all();
+        if (tool_thread_.joinable()) tool_thread_.join();
         if (tx_thread_.joinable()) tx_thread_.join();
         if (robot_) robot_->disconnect();
         if (was_running) log_line("stopped; sockets closed");
     }
 
     infrabot::RobotInfo info() const { return robot_ ? robot_->info() : infrabot::RobotInfo{}; }
+    ToolState tool_state() const {
+        if (!running_ || !robot_) return {};
+        const auto state = robot_->state();
+        if (!state.connected || state.telemetry_age_ms > 100) return {};
+        if (state.mode == infrabot::Mode::RtCartesian || state.mode == infrabot::Mode::NrtCartesian) {
+            // The mode switch has its own frame-checked snapshot. Never
+            // substitute a preview polled before the operator changed tools.
+            ToolState bound;
+            infrabot::Pose ignored;
+            bound.valid = robot_->cartesian_hold(ignored, bound.error, &bound.params);
+            return bound;
+        }
+        std::lock_guard<std::mutex> lock(tool_mutex_);
+        return last_tool_;
+    }
     /* The connected firmware brakes and holds on a stop (DMIO capability, or
      * telemetry v3 of the same release). */
     bool controlled_stop_supported() const {
@@ -647,7 +679,7 @@ public:
             log_line("control mode failed: " + error);
             return false;
         }
-        entered(mode, false);
+        if (!entered(mode, false, error)) return false;
         log_line(std::string("control mode confirmed: ") + control_mode_name(mode));
         return true;
     }
@@ -680,7 +712,7 @@ public:
             return false;
         }
         resumed = static_cast<uint8_t>(mode) <= kControlNrtCartesian ? static_cast<uint8_t>(mode) : kControlIdle;
-        entered(resumed, true);
+        if (!entered(resumed, true, error)) return false;
         log_line(std::string("resumed: ") + control_mode_name(resumed));
         return true;
     }
@@ -1386,9 +1418,17 @@ public:
 private:
     /* A mode was entered (or resumed): the stream and the drafts start from
      * the hold command the SDK read. */
-    void entered(uint8_t mode, bool resume) {
+    bool entered(uint8_t mode, bool resume, std::string &error) {
         non_realtime_.store(mode == kControlNrtJoint || mode == kControlNrtCartesian);
-        if (mode == kControlIdle && resume) return; // a stop in IDLE acknowledged: nothing to seed
+        if (mode == kControlIdle && resume) return true;
+        const bool cartesian = mode == kControlRtCartesian || mode == kControlNrtCartesian;
+        infrabot::Pose start{};
+        infrabot::ToolParams tool;
+        if (cartesian && !robot_->cartesian_hold(start, error, &tool)) {
+            std::string ignored;
+            (void)robot_->stop(ignored, false);
+            return false;
+        }
         {
             // The SDK read the MCU's hold command on entry: the measured angle
             // sits below it by the gravity sag, so starting from feedback
@@ -1399,14 +1439,36 @@ private:
             std::lock_guard<std::mutex> lock(target_mutex_);
             targets_ = hold;
             hold_reference_ = hold;
-            // A stale/identity Cartesian target would drive the arm on handover.
-            // A resumed NRT Cartesian session keeps the interrupted movep target
-            // as its draft (movep needs an explicit, confirmed execute).
-            if (!(resume && mode == kControlNrtCartesian)) cartesian_pose_ = pose_to_wire(forward_from_mrad(hold));
+            // An interrupted movep is meaningful only with the same TCP.
+            if (cartesian) {
+                const auto frame = tool.tcp_location();
+                if (!resume || mode != kControlNrtCartesian || !have_cartesian_draft_ || draft_frame_ != frame)
+                    cartesian_pose_ = start;
+                draft_frame_ = frame;
+                have_cartesian_draft_ = mode == kControlNrtCartesian;
+            }
             arm_velocity_mrad_s_.fill(0);
             arm_torque_mNm_.fill(0);
         }
         if (mode == kControlRtJoint || mode == kControlRtCartesian) streaming_.store(true);
+        return true;
+    }
+
+    // At most two snapshots per second on the existing connection. No UDP
+    // wait on the UI, the 1 kHz stream worker or the SDK receiver thread.
+    void tool_loop() {
+        const infrabot::Tool tool(*robot_);
+        while (running_) {
+            const auto mode = robot_->state().mode;
+            if (mode != infrabot::Mode::RtCartesian && mode != infrabot::Mode::NrtCartesian) {
+                ToolState current;
+                current.valid = tool.params(current.params, current.error);
+                std::lock_guard<std::mutex> lock(tool_mutex_);
+                last_tool_ = std::move(current);
+            }
+            std::unique_lock<std::mutex> lock(tool_mutex_);
+            tool_cv_.wait_for(lock, std::chrono::milliseconds(500), [this]{return !running_;});
+        }
     }
 
     static std::string hex(unsigned value) {
@@ -1663,6 +1725,12 @@ private:
     }
 
     std::unique_ptr<infrabot::Robot> robot_;
+    mutable std::mutex tool_mutex_;
+    std::condition_variable tool_cv_;
+    std::thread tool_thread_;
+    ToolState last_tool_{};
+    infrabot::Pose draft_frame_{};
+    bool have_cartesian_draft_ = false;
     mutable std::mutex target_mutex_;
     std::atomic<bool> non_realtime_{false};
     std::atomic<bool> mode_transition_{false};
@@ -1972,6 +2040,12 @@ public:
         mode_status_->setToolTip(QStringLiteral("IDLE 不接受运动目标；使能仅保持。进入 RT Joint 才启动滑条控制；NRT Joint 需点击执行 movej。"
                                                 "返回 IDLE 不失能；PC 掉线（关闭 GUI、拔网线）时 MCU 受控停止并保持，不失能。"));
         arm_root->addWidget(mode_status_);
+        tool_status_ = new QLabel(QStringLiteral("当前工具 · 等待连接"), this);
+        tool_status_->setObjectName("active_tool_status");
+        tool_status_->setTextFormat(Qt::PlainText);
+        tool_status_->setWordWrap(true);
+        tool_status_->setToolTip(QStringLiteral("从 MCU 读取生效版本。TCP 和质心都以法兰为参考。请在控制板设置 → 工具中修改。"));
+        arm_root->addWidget(tool_status_);
 
         auto *cartesian_group = new QGroupBox(QStringLiteral("笛卡尔控制：位置 + 3×3 姿态矩阵"), this);
         cartesian_group_ = cartesian_group;
@@ -2012,7 +2086,8 @@ public:
                     [this, i](double value) { set_cartesian_control(i, value); });
             connect(slider, &QSlider::valueChanged, this, [this, i](int raw) {
                 const double value = i < 3
-                    ? kCartesianUiSpecs[i].lower + (kCartesianUiSpecs[i].upper - kCartesianUiSpecs[i].lower) * raw / 1000.0
+                    ? cartesian_spins_[i]->minimum() +
+                      (cartesian_spins_[i]->maximum() - cartesian_spins_[i]->minimum()) * raw / 1000.0
                     : raw * 0.001;
                 const QSignalBlocker blocker(cartesian_spins_[i]);
                 cartesian_spins_[i]->setValue(value);
@@ -2898,7 +2973,7 @@ private:
             : QStringLiteral("已恢复到 %1：从停下的位置继续%2")
                   .arg(QString::fromUtf8(infrabot::mode_text(static_cast<infrabot::Mode>(mode))))
                   .arg(mode == kControlNrtJoint || mode == kControlNrtCartesian
-                       ? QStringLiteral("；被打断的目标保留在草稿中，确认“执行”即继续") : QString()));
+                       ? QStringLiteral("；请核对工具和草稿目标，确认后再执行") : QString()));
         refresh();
     }
 
@@ -3003,8 +3078,8 @@ private:
         if (index < 0 || index >= 6) return;
         const QSignalBlocker blocker(cartesian_sliders_[index]);
         cartesian_sliders_[index]->setValue(index < 3
-            ? normalized_cartesian_progress(cartesian_values_[index], kCartesianUiSpecs[index].lower,
-                                            kCartesianUiSpecs[index].upper)
+            ? normalized_cartesian_progress(cartesian_values_[index], cartesian_spins_[index]->minimum(),
+                                            cartesian_spins_[index]->maximum())
             : static_cast<int>(std::lround(cartesian_values_[index] * 1000.0)));
     }
 
@@ -3012,8 +3087,8 @@ private:
         if (index < 0 || index >= 6 || !std::isfinite(value)) return;
         if (index >= 3)
             cartesian_orientation_.rotate_base(index - 3, (value - cartesian_values_[index]) * kPi / 180.0);
-        cartesian_values_[index] = std::clamp(value, kCartesianUiSpecs[index].lower,
-                                              kCartesianUiSpecs[index].upper);
+        cartesian_values_[index] = std::clamp(value, cartesian_spins_[index]->minimum(),
+                                              cartesian_spins_[index]->maximum());
         update_cartesian_slider(index);
         // Only reachable targets go to the MCU (same model as its IK): driving
         // the arm into the edge of its reach at speed carries it past the
@@ -3024,8 +3099,10 @@ private:
     // Display only: mirroring feedback must never write the controller's
     // target, which a mode entry seeded from the MCU hold command.
     void sync_cartesian_from_feedback() {
+        const auto tool = controller_.tool_state();
+        if (!tool.valid) return;
         const auto position = controller_.snapshot().position;
-        show_cartesian_target(pose_to_wire(forward_from_mrad(position)));
+        show_cartesian_target(tool.params.to_tcp(pose_to_wire(forward_from_mrad(position))));
         cartesian_preview_q_ = clamped_to_limits(joints_from_mrad(position));
         run_cartesian_ik();
     }
@@ -3038,6 +3115,10 @@ private:
         for (int i = 0; i < 3; ++i) cartesian_values_[i] = wire[i] * 1000.0;
         for (int i = 0; i < 3; ++i) {
             const QSignalBlocker blocker(cartesian_spins_[i]);
+            // Keep a long tool's starting position on the slider. A clipped
+            // field would otherwise jump on the first operator edit.
+            cartesian_spins_[i]->setRange(std::min(kCartesianUiSpecs[i].lower, std::floor(cartesian_values_[i])),
+                                           std::max(kCartesianUiSpecs[i].upper, std::ceil(cartesian_values_[i])));
             cartesian_spins_[i]->setValue(cartesian_values_[i]);
             update_cartesian_slider(i);
         }
@@ -3052,11 +3133,17 @@ private:
     // Returns whether the target is reachable within the MCU's following
     // tolerance (0.5 mm, 0.01 rad).
     bool run_cartesian_ik() {
+        const auto tool = controller_.tool_state();
+        if (!tool.valid) {
+            cartesian_result_->setText(QStringLiteral("尚未确认当前工具，无法预览 TCP"));
+            return false;
+        }
         const auto target = cartesian_target_array();
+        const auto flange = tool.params.to_flange(target);
         infrabot_ik::Pose pose;
-        pose.position = {target[0], target[1], target[2]};
+        pose.position = {flange[0], flange[1], flange[2]};
         for (int row = 0; row < 3; ++row)
-            for (int col = 0; col < 3; ++col) pose.rotation.m[row][col] = target[3 + row * 3 + col];
+            for (int col = 0; col < 3; ++col) pose.rotation.m[row][col] = flange[3 + row * 3 + col];
         // Same solve as the infrabot_ik UI (warm-started from the previous
         // solution, kept only if usable): a reachability check.  The MCU moves
         // the tool along a straight line to the same pose, but lets the
@@ -3070,22 +3157,23 @@ private:
         const auto result = cartesian_solver_.solve(pose, cartesian_preview_q_, options);
         const bool usable = result.status == static_cast<int>(infrabot_ik::IkStatus::Converged) ||
                             result.status == static_cast<int>(infrabot_ik::IkStatus::MaxIterations);
-        const bool reachable = usable && result.position_error <= 0.0005 &&
+        const auto actual = tool.params.to_tcp(pose_to_wire(cartesian_kinematics_.forward(result.q)));
+        const double tcp_error = std::hypot(actual[0]-target[0], actual[1]-target[1], actual[2]-target[2]);
+        const bool reachable = usable && tcp_error <= 0.0005 &&
                                result.orientation_error <= 0.01;
         // Warm start only from reachable solutions: an out-of-reach probe
         // must not move the preview onto another elbow branch.
         if (reachable) cartesian_preview_q_ = result.q;
         const auto &q = cartesian_preview_q_;
-        const auto &r = pose.rotation.m;
-        const double roll = std::atan2(r[2][1], r[2][2]) * 180.0 / kPi;
-        const double pitch = std::asin(std::clamp(-r[2][0], -1.0, 1.0)) * 180.0 / kPi;
-        const double yaw = std::atan2(r[1][0], r[0][0]) * 180.0 / kPi;
+        const double roll = std::atan2(target[10], target[11]) * 180.0 / kPi;
+        const double pitch = std::asin(std::clamp(-double(target[9]), -1.0, 1.0)) * 180.0 / kPi;
+        const double yaw = std::atan2(target[6], target[3]) * 180.0 / kPi;
         cartesian_result_->setText(QStringLiteral("笛卡尔 IK：%1（%9）| 耗时 %2 ms | 迭代 %3 次 | 位置误差 %4 mm | 姿态误差 %5°\n"
                                                   "目标 RPY（绝对，ZYX）：%6° / %7° / %8° | 主机参考解 q = [%10] rad")
             .arg(reachable ? (result.success ? QStringLiteral("已收敛") : QStringLiteral("可达"))
                            : QStringLiteral("目标超出可达范围，未发送：MCU 保持上一个可达目标"))
             .arg(result.solve_time_ms, 0, 'f', 4).arg(result.iterations)
-            .arg(result.position_error * 1000.0, 0, 'f', 3)
+            .arg(tcp_error * 1000.0, 0, 'f', 3)
             .arg(result.orientation_error * 180.0 / kPi, 0, 'f', 3)
             .arg(roll, 0, 'f', 2).arg(pitch, 0, 'f', 2).arg(yaw, 0, 'f', 2)
             .arg(QString::fromLatin1(infrabot_ik::status_name(result.status)))
@@ -3460,17 +3548,45 @@ private:
         }
         QString text = live ? QStringLiteral("实测") : arm_view_shown_ ? QStringLiteral("无遥测：停在最后一次实测")
                                                              : QStringLiteral("无遥测：显示零位");
-        if (arm_view_shown_) {
-            const auto tool = cartesian_kinematics_.forward(arm_view_q_).position;
-            text += QStringLiteral(" | 末端 xyz = %1, %2, %3 mm")
-                .arg(tool.x * 1000.0, 0, 'f', 1).arg(tool.y * 1000.0, 0, 'f', 1).arg(tool.z * 1000.0, 0, 'f', 1);
+        const auto current = controller_.tool_state();
+        if (current.valid && arm_view_shown_) {
+            const auto &p = current.params;
+            arm_view_->setToolFrame(p.tcp_location(), p.com_m, p.mass_kg > 0);
+            const auto tcp = p.to_tcp(pose_to_wire(cartesian_kinematics_.forward(arm_view_q_)));
+            text += QStringLiteral(" | %1  末端 TCP  %2, %3, %4 mm\n红 X · 绿 Y · 蓝 Z%5")
+                .arg(QString::fromStdString(p.name)).arg(tcp[0]*1000,0,'f',1).arg(tcp[1]*1000,0,'f',1)
+                .arg(tcp[2]*1000,0,'f',1).arg(p.mass_kg > 0 ? QStringLiteral(" · 黄点 质心") : QString());
+        } else {
+            arm_view_->clearToolFrame();
+            text += QStringLiteral(" | TCP 未确认");
         }
         if (arm_view_status_->text() != text) arm_view_status_->setText(text);
     }
 #endif
 
+    void refresh_tool_status(const UdpController::ToolState &current, bool connected) {
+        QString text;
+        if (current.valid) {
+            const auto &p = current.params;
+            const auto triple = [](const std::array<float,3> &v, double scale) {
+                return QStringLiteral("(%1, %2, %3)").arg(v[0]*scale,0,'f',1)
+                    .arg(v[1]*scale,0,'f',1).arg(v[2]*scale,0,'f',1);
+            };
+            const QString flash = p.flash_failed ? QStringLiteral("写入失败") :
+                p.flash_pending ? QStringLiteral("失能后写入 Flash") : QStringLiteral("已保存");
+            text = QStringLiteral("当前工具  %1  ·  r%2  ·  %3 g  ·  %4\nTCP %5 mm    RPY %6°    质心 %7 mm")
+                .arg(QString::fromStdString(p.name)).arg(p.revision).arg(p.mass_kg*1000,0,'f',1)
+                .arg(flash, triple(p.tcp_m,1000), triple(p.rpy_rad,180.0/kPi), triple(p.com_m,1000));
+        } else if (!connected) text = QStringLiteral("当前工具 · 等待连接");
+        else text = current.error.empty() ? QStringLiteral("当前工具 · 等待有效数据") :
+                    QStringLiteral("工具未确认 · %1").arg(QString::fromStdString(current.error));
+        if (tool_status_->text() != text) tool_status_->setText(text);
+    }
+
     void refresh() {
         const auto state = controller_.snapshot();
+        const auto tool = controller_.tool_state();
+        refresh_tool_status(tool, state.connected);
         const auto phase = state.motion.phase;
         const bool occupied = state.non_realtime && phase != motion::Phase::Off &&
             phase != motion::Phase::Cancelled && phase != motion::Phase::Error;
@@ -3548,16 +3664,17 @@ private:
                  state.control_mode == kControlRtJoint));
         move_execute_->setEnabled(state.control_mode == kControlNrtJoint && state.connected &&
                                   state.motion.can_execute);
-        cartesian_execute_->setEnabled(state.control_mode == kControlNrtCartesian && state.connected &&
+        cartesian_execute_->setEnabled(tool.valid && state.control_mode == kControlNrtCartesian && state.connected &&
                                        state.motion.can_execute);
         // Entering a Cartesian mode resets the target to FK, so outside those
         // modes the widgets just mirror the measured pose and are read-only.
         const bool cartesian_mode = state.control_mode == kControlRtCartesian ||
                                     state.control_mode == kControlNrtCartesian;
-        cartesian_controls_->setEnabled(cartesian_mode && state.connected);
+        cartesian_controls_->setEnabled(cartesian_mode && state.connected && tool.valid);
         // In a Cartesian mode the measured pose includes gravity sag; loading it
         // into the widgets would make the next slider edit send it (a drop).
-        cartesian_use_current_->setEnabled(!cartesian_mode);
+        cartesian_use_current_->setEnabled(!cartesian_mode && tool.valid);
+        if (!tool.valid) cartesian_result_->setText(QStringLiteral("当前 TCP 未确认，笛卡尔预览不可用"));
         if (!cartesian_mode && state.connected && state.feedback_age_ms <= 100)
             sync_cartesian_from_feedback();
         move_cancel_->setEnabled(state.non_realtime); // Never disable stop just because telemetry is stale.
@@ -3667,6 +3784,7 @@ private:
     QLabel *move_status_ = nullptr;
     QPushButton *cartesian_execute_ = nullptr;
     QLabel *cartesian_result_ = nullptr;
+    QLabel *tool_status_ = nullptr;
     QDoubleSpinBox *move_position_tolerance_ = nullptr, *move_velocity_tolerance_ = nullptr, *move_dwell_ = nullptr, *move_timeout_ = nullptr;
     std::array<std::array<QDoubleSpinBox *, 5>, motion::axes> move_parameters_{};
     std::vector<QPushButton *> move_conflicting_buttons_, zero_buttons_;

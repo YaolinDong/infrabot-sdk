@@ -22,14 +22,17 @@ def arguments(*, log=False, extra=None):
 
 
 @contextmanager
-def connected(args, *, enable_arm=False):
+def connected(args, *, enable_arm=False, verify_tcp=False):
     robot = infrabot.Robot(args.ip, args.command_port, args.telemetry_port)
     # A read-only session sends no heartbeat, so it never looks like the controlling PC.
-    robot.set_heartbeat(enable_arm)
+    robot.set_heartbeat(enable_arm and not verify_tcp)
     robot.connect()
     try:
         if not robot.info().received:
             raise RuntimeError("Controller did not reply")
+        if verify_tcp:
+            tool = infrabot.Tool(robot).params()
+            print(f"Active tool: {tool.name} r{tool.revision}")
         if enable_arm:
             # DMIO can arrive before the first DMTL. Match the SDK's 100 ms freshness check.
             deadline = time.monotonic() + 0.5

@@ -29,7 +29,7 @@ setup(
     package_data={"infrabot": ["release.pub", "py.typed", "*.pyi"]},
     ext_modules=[Pybind11Extension(
         "infrabot.infrabot_native",
-        ["python/bindings.cpp", "src/firmware_update.cpp", "src/robot.cpp", "src/recorder.cpp", "src/serial_log.cpp", "src/run_log.cpp", "src/diagnostics.cpp",
+        ["python/bindings.cpp", "src/firmware_update.cpp", "src/robot.cpp", "src/tool.cpp", "src/recorder.cpp", "src/serial_log.cpp", "src/run_log.cpp", "src/diagnostics.cpp",
          "third_party/infrabot_ik/src/kinematics.cpp", "third_party/infrabot_ik/src/ik_solver.cpp"],
         include_dirs=[str(GENERATED), "include", "src", "third_party/infrabot_ik/include"],
         define_macros=[("INFRABOT_RELEASE_PUBLIC", '"'+(Path(__file__).resolve().parent/"firmware/release.pub").read_text().strip()+'"')],
