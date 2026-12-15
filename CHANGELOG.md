@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2 — Unreleased
+## 0.2.2 — 2026-12-16
 
 - Read the controller's active and saved tool profiles with the C++ and Python Tool API. The standalone query in example 18 leaves the existing telemetry receiver in place.
 - Example 19 manages saved tools and switches active revisions using CAP_TOOL_CONTROL. Payload identification and TCP calibration are performed on the controller screen.

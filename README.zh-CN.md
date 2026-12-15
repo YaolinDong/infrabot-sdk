@@ -6,6 +6,16 @@
 
 ## 安装
 
+在 Linux x86_64 上使用 CPython 3.10～3.13 且 glibc 版本不低于 2.34 时，可以在虚拟环境里直接安装 [PyPI 软件包](https://pypi.org/project/infrabot-sdk/0.2.2/)。
+
+```bash
+python -m pip install infrabot-sdk==0.2.2
+```
+
+在 Python 中使用 `import infrabot` 导入。查看 [Python 接口文档](https://yaolindong.github.io/infrabot-sdk/zh/0.2.2/python/)和 [C++ 接口文档](https://yaolindong.github.io/infrabot-sdk/zh/0.2.2/cpp/)。
+
+### 从源码构建
+
 在 SDK 源码目录操作。Python 需要 3.10 或更高版本，以下命令使用已激活的虚拟环境。
 
 ```bash
@@ -99,7 +109,7 @@ SDK 0.2.2 使用协议 1.2。参数服务和诊断查询需要固件 0.2.0 或�
 
 ### 工具坐标系
 
-使用自定义 TCP 时，配套使用 SDK 0.2.2 和固件 0.3.1 开发版。查询当前工具可运行[示例 18](examples/python/18_tool_info.py)，无需使能驱动，不注册遥测接收端，不发送心跳。
+使用自定义 TCP 时，配套使用 SDK 0.2.2 和[固件 v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1)。查询当前工具可运行[示例 18](examples/python/18_tool_info.py)，无需使能驱动，不注册遥测接收端，不发送心跳。
 
 ```python
 from infrabot import Robot, Tool

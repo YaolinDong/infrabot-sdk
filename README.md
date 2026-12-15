@@ -6,6 +6,16 @@ Linux C++17 and Python SDK for the InfraBot H7C seven-axis arm and optional J8 g
 
 ## Install
 
+For CPython 3.10–3.13 on Linux x86_64 with glibc 2.34 or newer, install the [PyPI package](https://pypi.org/project/infrabot-sdk/0.2.2/) in a virtual environment.
+
+```bash
+python -m pip install infrabot-sdk==0.2.2
+```
+
+Import the package as `infrabot`. See the [Python API](https://yaolindong.github.io/infrabot-sdk/en/0.2.2/python/) and [C++ API](https://yaolindong.github.io/infrabot-sdk/en/0.2.2/cpp/).
+
+### Build from source
+
 From the SDK checkout on Ubuntu, install a compiler, Python development headers, CMake and OpenSSL 3 development files. Use an active Python 3.10+ virtual environment.
 
 ```bash
@@ -101,7 +111,7 @@ SDK 0.2.2 uses protocol 1.2. The parameter service and diagnostics require firmw
 
 ### Tool frames
 
-Use the SDK 0.2.2 and firmware 0.3.1 development builds together for a configurable TCP. To inspect the active tool without enabling drives, registering a telemetry receiver or sending heartbeats, run [example 18](examples/python/18_tool_info.py).
+Use SDK 0.2.2 with [firmware v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1) for a configurable TCP. To inspect the active tool without enabling drives, registering a telemetry receiver or sending heartbeats, run [example 18](examples/python/18_tool_info.py).
 
 ```python
 from infrabot import Robot, Tool
