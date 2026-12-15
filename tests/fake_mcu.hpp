@@ -62,6 +62,7 @@ public:
     std::atomic<uint8_t> enabled_mask{0};
     std::atomic<bool> gripper_absent{false}; // J8 not connected: it never comes up
     void calibrate_for_test() { zero_valid = true; }
+    void pass_selfcheck_for_test() { selfcheck = INFRABOT_SELFCHECK_OK; }
     void shift_arm_for_test(int32_t delta_mrad) {
         for (size_t i = 0; i < INFRABOT_ARM_AXES; ++i) positions[i] += delta_mrad;
     }

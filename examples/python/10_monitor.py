@@ -5,6 +5,8 @@
 # it on a PC where another program controls the arm (docs/examples.md).
 import time
 
+from infrabot import FaultKind, SelfCheck
+
 from example_common import arguments, connected
 
 
@@ -37,4 +39,9 @@ if __name__ == "__main__":
         print(f"link: {link.rx_last_second} packets/s, lost {link.lost_last_second}, "
               f"longest gap {link.rx_interval_max_us} us")
         for event in robot.fault_log():
-            print(f"fault {event.kind.name} J{event.joint + 1}: {event.message}")
+            # The SDK message already names the joint when the event has one.
+            info = event.kind == FaultKind.DriveCleared or (
+                event.kind == FaultKind.SelfCheck and event.code == SelfCheck.Ok.value
+            )
+            level = "info" if info else "fault"
+            print(f"{level} {event.kind.name}  {event.message}")

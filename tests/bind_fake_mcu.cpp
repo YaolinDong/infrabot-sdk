@@ -18,6 +18,7 @@ PYBIND11_MODULE(_infrabot_test_mcu, m) {
     using F = fake::FakeMcu;
     py::class_<F>(m, "FakeMcu")
         .def(py::init<>()).def("calibrate", &F::calibrate_for_test)
+        .def("pass_selfcheck", &F::pass_selfcheck_for_test)
         .def("set_test_tool", &F::set_test_tool,py::arg("z")=.1f,py::arg("yaw")=1.57079633f)
         .def("set_frame", [](F& f, const std::array<float,3>& offset, const std::array<float,3>& rpy) {
             InfrabotToolReply r{};

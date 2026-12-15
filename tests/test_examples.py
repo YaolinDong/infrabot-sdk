@@ -41,6 +41,9 @@ def run_example(path, python):
     board = FakeMcu()
     board.telemetry_v3 = True
     board.supports_cartesian = True
+    if number == "10":
+        board.pass_selfcheck()
+        board.fault_joint = 2  # A real J3 fault alongside the board-wide self-check.
     if number in ("12", "13", "18", "19"):
         board.set_test_tool()
     board.calibrate()
@@ -58,6 +61,12 @@ def run_example(path, python):
             env = dict(os.environ, INFRABOT_EXAMPLE_COMMAND_PORT=str(board.command_port),
                        INFRABOT_EXAMPLE_TELEMETRY_PORT=str(board.telemetry_port))
         result = subprocess.run(command, check=True, timeout=15, env=env, stdout=subprocess.PIPE)
+        if number == "10":
+            output = result.stdout.decode()
+            lines = output.splitlines()
+            assert "J256" not in output
+            assert any(s.startswith("info ") and "参数自检通过" in s for s in lines), lines
+            assert any(s.startswith("fault ") and s.count("J3") == 1 for s in lines), lines
         if number in ("12", "13", "18", "19"):
             assert b"Gripper 4310" in result.stdout, (path, result.stdout)
         if number == "19":

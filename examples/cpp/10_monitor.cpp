@@ -32,6 +32,11 @@ int main(int argc, char** argv) {
         const auto link = robot.link_stats();
         std::printf("link: %u packets/s, lost %u, longest gap %u us\n", link.rx_last_second,
                     link.lost_last_second, link.rx_interval_max_us);
-        for (const auto& event : robot.fault_log()) std::printf("fault: %s\n", event.message.c_str());
+        using Kind = infrabot::FaultEvent::Kind;
+        for (const auto& event : robot.fault_log()) {
+            const bool info = event.kind == Kind::DriveCleared ||
+                (event.kind == Kind::SelfCheck && event.code == INFRABOT_SELFCHECK_OK);
+            std::printf("%s  %s\n", info ? "info" : "fault", event.message.c_str());
+        }
     });
 }
