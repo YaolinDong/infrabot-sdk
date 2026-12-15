@@ -77,9 +77,14 @@ cmake --build build --target api_doxygen     # writes build/api-doxygen/
 
 ## Publishing
 
-`.github/workflows/api-reference.yml` builds the reference on every push and
-pull request. For a release tag `vX.Y.Z` it checks that the tag matches
-`project(VERSION)`. It then adds `en/X.Y.Z/` and `zh/X.Y.Z/` to the `gh-pages`
-branch, keeping the earlier versions, and points the root `index.html` at the
-newest release. GitHub Pages serves that branch. To enable it once in the
-repository settings, choose **Pages → Deploy from a branch → `gh-pages` / root**.
+The [API workflow](../../.github/workflows/api-reference.yml) checks the documentation
+on pull requests and pushes to `main`. A `vX.Y.Z` tag must match `project(VERSION)`.
+On a release, the workflow archives both languages and APIs on `gh-pages`,
+keeps the previous versions and deploys the complete site through GitHub Actions.
+The home page opens the English C++ reference for the highest published version.
+
+Use **Settings → Pages → Source → GitHub Actions**. Keep the `gh-pages` branch as
+the version archive. The `github-pages` environment needs to allow release tags
+matching `v*` and, for explicit manual publishing, the `main` branch.
+To rebuild a version, rerun its release-tag workflow. A manual run on `main`
+only publishes if you select `publish`.

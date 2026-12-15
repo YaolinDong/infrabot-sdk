@@ -18,11 +18,18 @@ on:
 permissions:
   contents: read
 
+# Serialize publishing runs so two releases cannot overwrite each other's archive.
+concurrency:
+  group: ${{ (github.ref_type == 'tag' || inputs.publish) && 'api-reference-pages' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Doxygen
         run: |
           sudo apt-get update
@@ -36,53 +43,72 @@ jobs:
           fi
           python3 -B docs/reference/doxygen_site.py --out site
           echo "${version}" > site/version.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: api-reference
           path: site
           retention-days: 14
 
-  publish:
+  archive:
     if: >-
       github.repository == 'YaolinDong/infrabot-sdk' &&
-      (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+      (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'))
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency:
-      group: api-reference-pages
-      cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: pages
+          fetch-depth: 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: api-reference
           path: site
-      - name: Add this version to the published sites
+      - name: Preserve previous versions and update the landing page
+        shell: bash
         run: |
+          set -euo pipefail
           version=$(cat site/version.txt)
-          # gh-pages holds the earlier releases. The branch does not exist yet on the
-          # first publish, and checking it out would leave a repository with no
-          # gh-pages ref, so this starts from an empty one and fetches what is there.
-          rm -rf pages
-          mkdir pages
-          cd pages
-          git init -q -b gh-pages
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch -q --depth=1 origin gh-pages 2>/dev/null; then
-            git reset -q --hard FETCH_HEAD
-          fi
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           for lang in en zh; do
-            rm -rf "${lang}/${version}"
-            mkdir -p "${lang}"
-            cp -r "../site/${lang}/${version}" "${lang}/${version}"
+            for api in cpp python; do
+              test -s "site/$lang/$version/$api/index.html"
+            done
+            mkdir -p "pages/$lang"
+            rm -rf "pages/$lang/$version"
+            cp -R "site/$lang/$version" "pages/$lang/"
           done
+          cd pages
+          # A rebuild of an older tag must not roll back the home page.
+          latest=$(find en -mindepth 1 -maxdepth 1 -type d -printf '%f\n' |
+            grep -E '^[0-9]+[.][0-9]+[.][0-9]+$' | sort -V | tail -1)
+          test -s "en/$latest/cpp/index.html"
           touch .nojekyll
           printf '<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="refresh" content="0; url=en/%s/cpp/index.html">\n<title>InfraBot SDK</title>\n' \
-            "${version}" > index.html
-          git add -A
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -q -m "docs(api): publish ${version}" || true
-          git push -q origin gh-pages
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            "$latest" > index.html
+          git add -- .nojekyll index.html "en/$version" "zh/$version"
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "docs(api): publish $version"
+            git push origin HEAD:gh-pages
+          fi
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: pages
+
+  deploy:
+    needs: archive
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the versioned API reference
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
